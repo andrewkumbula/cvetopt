@@ -203,6 +203,36 @@ class BrowserProxyTests(unittest.TestCase):
         self.assertEqual(proxy, {"server": "http://127.0.0.1:10809"})
         self.assertEqual(log, [])
 
+    def _run_failing_singbox(self, happ_port):
+        log: list[str] = []
+
+        async def lg(msg: str) -> None:
+            log.append(msg)
+
+        async def go():
+            async with browser_proxy(env, lg) as proxy:
+                return proxy
+
+        env = self._env(vpn_singbox="/some/dir", playwright_proxy=f"http://127.0.0.1:{happ_port}")
+        boom = RuntimeError("VPN: туннель не отвечает (timed out)")
+        with mock.patch.object(vpn_tunnel, "acquire", side_effect=boom):
+            return asyncio.run(go()), log
+
+    def test_happ_is_reserve_when_singbox_fails(self):
+        with socket.socket() as happ:
+            happ.bind(("127.0.0.1", 0))
+            happ.listen()
+            port = happ.getsockname()[1]
+            proxy, log = self._run_failing_singbox(port)
+        self.assertEqual(proxy, {"server": f"http://127.0.0.1:{port}"})
+        self.assertIn("туннель не отвечает", log[-2])
+        self.assertIn("запасной", log[-1])
+
+    def test_happ_off_means_original_error(self):
+        with self.assertRaises(RuntimeError) as cm:
+            self._run_failing_singbox(_free_port())
+        self.assertIn("туннель не отвечает", str(cm.exception))
+
     def test_not_needed_means_no_vpn_even_if_configured(self):
         proxy, _ = self._run(self._env(vpn_singbox="/some/dir"), needed=False)
         self.assertIsNone(proxy)
@@ -226,6 +256,10 @@ class UiLinesTests(unittest.TestCase):
             "VPN работает (IP 64.188.71.9).",
             "Проверка del-mir пройдена: получено AWB 0 за 10 дн. Auto_new.xls не менялся.",
         ])
+
+    def test_reserve_lines_are_shown(self):
+        self.assertIn("Happ", humanize_ui_line("VPN: запасной вариант — Happ (http://127.0.0.1:10809)"))
+        self.assertIn("не отвечает", humanize_ui_line("VPN: туннель не отвечает (timed out)") or "")
 
     def test_vpn_error_is_shown(self):
         line = humanize_ui_line("Ошибка: VPN: туннель не отвечает (timed out)")

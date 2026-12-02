@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from urllib.parse import unquote, urlparse
@@ -81,6 +82,21 @@ def _normalize_proxy(server: str, user: str, pwd: str) -> tuple[str, str, str]:
     return clean, user, pwd
 
 
+def _happ_reserve(env: EnvSettings) -> dict[str, str] | None:
+    """PLAYWRIGHT_PROXY, если его порт сейчас открыт (Happ включён), иначе None."""
+    proxy = playwright_proxy_dict(env)
+    if proxy is None:
+        return None
+    parsed = urlparse(proxy["server"])
+    if not parsed.hostname or not parsed.port:
+        return None
+    try:
+        socket.create_connection((parsed.hostname, parsed.port), timeout=2).close()
+    except OSError:
+        return None
+    return proxy
+
+
 @asynccontextmanager
 async def browser_proxy(
     env: EnvSettings,
@@ -90,7 +106,8 @@ async def browser_proxy(
 ) -> AsyncIterator[dict[str, str] | None]:
     """Прокси для chromium.launch(proxy=...) на время блока, или None.
 
-    С VPN_SINGBOX поднимает sing-box и гасит его на выходе из блока."""
+    С VPN_SINGBOX поднимает sing-box и гасит его на выходе из блока. Если
+    sing-box не поднялся, а Happ (PLAYWRIGHT_PROXY) включён — идём через Happ."""
     if not needed:
         yield None
         return
@@ -98,7 +115,16 @@ async def browser_proxy(
         yield playwright_proxy_dict(env)
         return
     await log("VPN: запускаю sing-box…")
-    proxy, notes = await asyncio.to_thread(vpn_tunnel.acquire, env)
+    try:
+        proxy, notes = await asyncio.to_thread(vpn_tunnel.acquire, env)
+    except RuntimeError as e:
+        reserve = _happ_reserve(env)
+        if reserve is None:
+            raise
+        await log(f"{e}")
+        await log(f"VPN: запасной вариант — Happ ({reserve['server']})")
+        yield reserve
+        return
     try:
         for note in notes:
             await log(note)

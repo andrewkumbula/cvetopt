@@ -344,7 +344,8 @@ def _ensure_holland_marker_macros(wb: object) -> None:
 def _ensure_workbook_open_hook(wb: object) -> None:
     """Workbook_Open в ThisWorkbook → клики маркеров подключаются сами при открытии."""
     vb = wb.api.VBProject
-    doc = vb.VBComponents("ThisWorkbook").CodeModule
+    # В русском Excel модуль книги называется «ЭтаКнига», а не ThisWorkbook.
+    doc = vb.VBComponents(str(wb.api.CodeName)).CodeModule
     line_count = int(doc.CountOfLines)
     existing = doc.Lines(1, line_count) if line_count else ""
     if "Workbook_Open" in existing and _CV_WIRE_MACRO in existing:
