@@ -150,6 +150,17 @@ mail:
   subject_contains: []
   archive_previous_on_download: true
 
+# Выписки Альфа-Банка (вкладка «Запуск» → «Выписки»). Письма приходят на ту же почту.
+# Правила с ИНН — data/statements/rules.yaml (в git не попадает; образец —
+# statements_rules.example.yaml). На не-Windows пути D:\ заменяются на data/statements/out.
+statements:
+  enabled: true
+  from_contains: ["no-reply@alfabank.ru"]
+  subject_contains: "Выписка за период"
+  lookback_days: 7
+  managers_dir: 'D:\Data\admin\Документы из банка\Отчеты банк отдел продаж'
+  owner_dir: 'D:\Data\admin\Документы из банка\Альфа отчеты месячные'
+
 # Автозапуск кнопок по расписанию — работает, пока запущен cvetopt.exe (сервер).
 # weekday: monday..sunday. Чтобы выключить весь автозапуск — enabled: false здесь,
 # чтобы выключить одну задачу — enabled: false у неё.
@@ -168,5 +179,13 @@ schedule:
     weekday: tuesday
     hour: 9
     minute: 0
+  # Выписки: каждый день; если выписок за вчера ещё нет — повтор каждые
+  # retry_every_min минут до give_up_hour, потом предупреждение в журнале.
+  statements:
+    enabled: true
+    hour: 8
+    minute: 0
+    retry_every_min: 30
+    give_up_hour: 11
   # Прогон дольше этого — считаем зависшим и снимаем (иначе расписание встанет навсегда).
   max_job_hours: 4

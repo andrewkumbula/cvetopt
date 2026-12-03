@@ -47,6 +47,7 @@ from cvetopt.scrapers.delmir import run_delmir_transport_job
 from cvetopt.scrapers.mail_attachments import run_mail_attachments_job
 from cvetopt.scrapers.selfcheck_job import run_selfcheck_job
 from cvetopt.selfcheck.runner import load_last_result
+from cvetopt.statements.job import run_statements_job, statements_status
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RESTART_EXIT_CODE = 42  # лаунчер cvetopt.bat подхватывает этот код и делает git pull + перезапуск.
@@ -141,7 +142,11 @@ def _schedule_labels(env: EnvSettings) -> dict[str, str]:
             return ""
         return f"{_WEEKDAY_SHORT[task.weekday]} {task.hour:02d}:{task.minute:02d}"
 
-    return {"biflorica": _label(sched.biflorica), "weekly_chain": _label(sched.weekly_chain)}
+    st = sched.statements
+    statements = (f"каждый день {st.hour:02d}:{st.minute:02d}"
+                  if sched.enabled and st.enabled and env.yaml_config().statements.enabled else "")
+    return {"biflorica": _label(sched.biflorica), "weekly_chain": _label(sched.weekly_chain),
+            "statements": statements}
 
 
 @app.get("/api/today")
@@ -640,6 +645,41 @@ async def run_biflorica(
         job.id,
         run_biflorica_job(job.id, env, selection_override=bif_selection),
     )
+    return RedirectResponse(url=f"/job/{job.id}", status_code=303)
+
+
+@app.get("/api/statements/status")
+async def api_statements_status() -> JSONResponse:
+    """Выписки: последняя выписка по организациям, пропуски, «Не разобрано» за месяц."""
+    return JSONResponse(await asyncio.to_thread(statements_status, EnvSettings()))
+
+
+@app.post("/run/statements")
+async def run_statements_route(request: Request, month: str | None = None, path: str | None = None):
+    """Выписки Альфа-Банка. Без параметров — забрать письма из почты;
+    month=ГГГГ-ММ — пересобрать месячный файл из базы; path — разобрать файл с диска."""
+    busy = _reject_if_busy()
+    if busy is not None:
+        return busy
+    env = EnvSettings()
+    if month:
+        try:
+            y, m = (int(x) for x in month.split("-"))
+            if not 1 <= m <= 12:
+                raise ValueError
+        except ValueError:
+            return JSONResponse({"error": "Месяц в формате ГГГГ-ММ"}, status_code=422)
+        job = job_manager.create_job(f"statements:month:{month}")
+        job_manager.schedule(job.id, run_statements_job(job.id, env, fetch_mail=False, month=(y, m)))
+    elif path:
+        file = Path(path.strip().strip('"'))
+        if not file.is_file() or file.suffix.lower() not in (".csv", ".zip"):
+            return JSONResponse({"error": f"Нет файла .csv/.zip: {file}"}, status_code=422)
+        job = job_manager.create_job("statements:file")
+        job_manager.schedule(job.id, run_statements_job(job.id, env, fetch_mail=False, files=[file]))
+    else:
+        job = job_manager.create_job("statements")
+        job_manager.schedule(job.id, run_statements_job(job.id, env))
     return RedirectResponse(url=f"/job/{job.id}", status_code=303)
 
 

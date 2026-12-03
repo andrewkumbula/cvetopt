@@ -35,8 +35,7 @@ def main() -> None:
     rules = load_rules(a.rules)
     with Store(a.db) as store:
         if a.cmd == "ingest":
-            accounts = {}
-            r = ingest(a.files, store, rules, accounts)
+            r = ingest(a.files, store, rules)
             print(f"файлов {r.files}, операций {r.operations}, новых {r.new_operations}")
             if r.empty: print("пустые:", ", ".join(r.empty))
             if r.monthly: print(f"месячные: {', '.join(r.monthly)} (новых из них {r.new_in_monthly})")

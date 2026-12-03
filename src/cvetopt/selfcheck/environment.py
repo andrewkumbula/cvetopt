@@ -193,6 +193,54 @@ def _(ctx: Context) -> str:
     return "Excel.Application зарегистрирован"
 
 
+# --- Выписки Альфа-Банка ---------------------------------------------------------------
+
+
+def _statements_paths(ctx: Context):
+    if not ctx.yaml.statements.enabled:
+        raise SkipCheck("выписки отключены в config.yaml")
+    from cvetopt.statements.job import paths
+    return paths(ctx.env, ctx.yaml.statements)
+
+
+@check("Выписки: файл правил")
+def _(ctx: Context) -> str:
+    from cvetopt.statements.rules import load_rules
+    p = _statements_paths(ctx)
+    if not p.rules.exists():
+        raise RuntimeError(f"нет {p.rules} — скопируйте statements_rules.example.yaml и впишите ИНН")
+    rules = load_rules(p.rules)
+    return f"организаций {len(rules.organizations)}, правил {len(rules.expense_rules)}"
+
+
+@check("Выписки: папка отчётов менеджерам")
+def _(ctx: Context) -> str:
+    return _require_dir(_statements_paths(ctx).managers)
+
+
+@check("Выписки: папка месячных отчётов")
+def _(ctx: Context) -> str:
+    return _require_dir(_statements_paths(ctx).owner)
+
+
+@check("Выписки: все дни этого месяца на месте")
+def _(ctx: Context) -> str:
+    from cvetopt.statements.pipeline import missing_days
+    from cvetopt.statements.rules import load_rules
+    from cvetopt.statements.store import Store
+    p = _statements_paths(ctx)
+    if not p.rules.exists() or not p.db.exists():
+        raise SkipCheck("выписок ещё не было")
+    yesterday = date.today() - timedelta(days=1)
+    with Store(p.db) as store:
+        gaps = missing_days(store, load_rules(p.rules), yesterday.replace(day=1), yesterday)
+    if gaps:
+        raise RuntimeError("; ".join(
+            f"{org}: нет выписки за {', '.join(d.strftime('%d.%m') for d in ds[-7:])}" for org, ds in gaps.items()
+        ) + " — проверьте почту или загрузите файл вручную")
+    return f"по {yesterday:%d.%m} включительно"
+
+
 # --- Сеть ----------------------------------------------------------------------------
 
 
@@ -228,6 +276,36 @@ def _(ctx: Context) -> str:
         except Exception:  # noqa: BLE001
             pass
     return f"{ctx.env.mail_email}: писем за {cfg.lookback_days} дн.: {found}"
+
+
+@check("Почта: письма Альфа-Банка с выписками")
+def _(ctx: Context) -> str:
+    st, cfg = ctx.yaml.statements, ctx.yaml.mail
+    if not st.enabled:
+        raise SkipCheck("выписки отключены в config.yaml")
+    if not ctx.env.mail_email or not ctx.env.mail_password:
+        raise SkipCheck("MAIL_EMAIL / MAIL_PASSWORD не заданы в .env")
+    sender = next((x for x in st.from_contains if "@" in x), "")
+    host = ctx.env.mail_imap_host or cfg.imap_host
+    imap_cls = imaplib.IMAP4_SSL if cfg.use_ssl else imaplib.IMAP4
+    try:
+        imap = imap_cls(host, cfg.imap_port, timeout=_NETWORK_TIMEOUT_SEC)
+    except OSError as e:
+        raise RuntimeError(f"нет связи с {host}: {e}") from None
+    try:
+        imap.login(ctx.env.mail_email, ctx.env.mail_password)
+        imap.select(cfg.folder, readonly=True)
+        since = (date.today() - timedelta(days=3)).strftime("%d-%b-%Y")
+        status, data = imap.search(None, f'(SINCE {since} FROM "{sender}")')
+        found = len(data[0].split()) if status == "OK" and data and data[0] else 0
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+    if not found:
+        raise RuntimeError(f"за 3 дня нет писем от {sender} — проверьте рассылку выписок в Альфа-Бизнесе")
+    return f"писем от {sender} за 3 дня: {found}"
 
 
 def _proxy_server(ctx: Context) -> str:

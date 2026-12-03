@@ -193,5 +193,43 @@ class RealStatementsRegression(unittest.TestCase):
                 self.assertEqual(got, n, day)
 
 
+
+class JobTests(unittest.TestCase):
+    """Прогон: письма из архива, не разобранные прошлым прогоном (сбой), не теряются."""
+
+    def test_unprocessed_inbox_files_picked_up_once(self):
+        import asyncio
+        from unittest import mock
+        from cvetopt.core.job_manager import job_manager
+        from cvetopt.core.models import JobStatus
+        from cvetopt.statements import job as sj
+
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            p = sj.Paths(ROOT / "statements_rules.example.yaml", t / "ops.sqlite", t / "inbox",
+                         t / "managers", t / "owner")
+            p.inbox.mkdir()
+            write_csv(p.inbox, "Выписка_40702810000000000001_30.11.2026.csv",
+                      [row("C", "500,00", payer=("ИП Покупатель", "999999999999"))])
+
+            def run():
+                s = sj.RunSummary()
+                async def go():
+                    j = job_manager.create_job("statements")
+                    await job_manager.schedule(j.id, sj.run_statements_job(j.id, mock.Mock(), summary=s))
+                    return job_manager.get(j.id)
+                with mock.patch.object(sj, "paths", return_value=p), \
+                     mock.patch.object(sj, "fetch_statement_attachments", return_value=[]):
+                    job = asyncio.run(go())
+                self.assertEqual(job.status, JobStatus.completed, job.error)
+                return s
+
+            first, second = run(), run()
+            self.assertEqual(first.new_operations, 1)
+            self.assertEqual(len(first.managers_files), 1)
+            self.assertEqual(second.new_operations, 0)
+            self.assertEqual(second.managers_files, [])
+
+
 if __name__ == "__main__":
     unittest.main()

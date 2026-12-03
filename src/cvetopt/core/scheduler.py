@@ -21,6 +21,7 @@ from cvetopt.core.settings import (
 from cvetopt.scrapers.biflorica import run_biflorica_job
 from cvetopt.scrapers.holland_full_cycle import run_holland_full_cycle_job
 from cvetopt.scrapers.sklad_template_copy import run_sklad_template_copy_job
+from cvetopt.statements.job import RunSummary, run_statements_job
 
 _POLL_INTERVAL_SEC = 30
 
@@ -68,6 +69,50 @@ async def _run_tuesday_chain() -> None:
         "auto:sklad_template_copy",
         lambda job_id: run_sklad_template_copy_job(job_id, env),
     )
+
+
+_STATEMENTS = "Выписки Альфа-Банка"
+# В памяти: когда последний раз пробовали и предупреждали (на день).
+_statements_try: dict[str, object] = {"last_try": None, "warned": None}
+
+
+async def _run_statements_auto(env: EnvSettings, last_fired: dict[str, date], today: date) -> None:
+    summary = RunSummary()
+    await _run_and_wait("auto:statements", lambda job_id: run_statements_job(job_id, env, summary=summary))
+    if summary.yesterday_covered:
+        last_fired[_STATEMENTS] = today
+        _save_last_fired(env, last_fired)
+        logger.info("Выписки за вчера получены — до завтра больше не проверяю.")
+
+
+def _tick_statements(env: EnvSettings, schedule: ScheduleConfig, last_fired: dict[str, date]) -> None:
+    """Каждый день с hour:minute: пока выписок за вчера нет — повтор каждые retry_every_min
+    до give_up_hour, потом одно предупреждение в журнал."""
+    cfg = schedule.statements
+    if not cfg.enabled or not env.yaml_config().statements.enabled:
+        return
+    now = datetime.now()
+    today = now.date()
+    if last_fired.get(_STATEMENTS) == today:
+        return
+    if (now.hour, now.minute) < (cfg.hour, cfg.minute):
+        return
+    if now.hour >= cfg.give_up_hour:
+        if _statements_try["warned"] != today:
+            _statements_try["warned"] = today
+            logger.warning(
+                "Выписки Альфа-Банка за {} не пришли до {:02d}:00 — проверьте почту и рассылку в банке.",
+                (today - timedelta(days=1)).strftime("%d.%m"), cfg.give_up_hour,
+            )
+        return
+    last_try = _statements_try["last_try"]
+    if isinstance(last_try, datetime) and now - last_try < timedelta(minutes=cfg.retry_every_min):
+        return
+    if job_manager.has_active_job():
+        return
+    _statements_try["last_try"] = now
+    logger.info("Автозапуск: {}", _STATEMENTS)
+    _spawn(_STATEMENTS, lambda: _run_statements_auto(env, last_fired, today))
 
 
 def _state_path(env: EnvSettings) -> Path:
@@ -165,6 +210,8 @@ async def _tick(
         logger.info("Автозапуск: {}", name)
         _spawn(name, runner)
 
+    _tick_statements(env, schedule, last_fired)
+
 
 async def start_scheduler() -> None:
     """Фоновая петля: раз в 30 с проверяет, не пора ли запустить задачу по расписанию
@@ -185,6 +232,13 @@ async def start_scheduler() -> None:
             "Автозапуск «{}»: {} ({} {:02d}:{:02d})",
             name, status, cfg.weekday, cfg.hour, cfg.minute,
         )
+
+    st = schedule.statements
+    logger.info(
+        "Автозапуск «{}»: {} (каждый день {:02d}:{:02d}, повтор каждые {} мин до {:02d}:00)",
+        _STATEMENTS, "включён" if st.enabled else "выключен", st.hour, st.minute,
+        st.retry_every_min, st.give_up_hour,
+    )
 
     last_fired = _load_last_fired(env)
     while True:

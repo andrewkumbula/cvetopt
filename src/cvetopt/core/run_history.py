@@ -33,6 +33,7 @@ KIND_LABELS = {
     "delmir_transport": "Транспорт трак с del-mir",
     "delmir_check": "Проверить del-mir",
     "selfcheck": "Проверить программу",
+    "statements": "Выписки Альфа-Банка",
 }
 
 # Автозапуски из scheduler.py: что запускается по очереди. Первый шаг — признак, что автозапуск был.
@@ -45,6 +46,7 @@ AUTORUNS = {
 # сначала узнаём цепочку по её собственной строке.
 _KIND_MARKERS: list[tuple[str, str]] = [
     ("selfcheck", "Проверка: тестовые файлы"),
+    ("statements", "Выписки:"),
     ("holland_full_cycle", "Шаг 1 из 3: забираю вложения"),
     ("balance_auto+delmir", "marketPlaceNew/balance"),
     ("balance_auto+delmir", "(баланс Biflorica)"),

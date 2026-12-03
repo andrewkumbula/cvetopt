@@ -13,6 +13,7 @@ from cvetopt.statements.parser import Operation
 class Organization(BaseModel):
     inn: str
     name: str
+    accounts: list[str] = Field(default_factory=list)   # по счёту в имени файла узнаём пустую выписку
     managers_report: bool = False
 
 
@@ -68,6 +69,9 @@ class Rules(BaseModel):
             if o.inn == inn:
                 return o.name
         return None
+
+    def account_inn(self) -> dict[str, str]:
+        return {acc: o.inn for o in self.organizations for acc in o.accounts}
 
     def managers_orgs(self) -> list[Organization]:
         return [o for o in self.organizations if o.managers_report]

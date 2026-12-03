@@ -49,6 +49,8 @@ def ingest(paths: list[Path], store: Store, rules: Rules,
     """Разобрать файлы (CSV или ZIP) и положить операции в базу."""
     res = IngestResult()
     known = {o.inn for o in rules.organizations}
+    if account_inn is None:
+        account_inn = rules.account_inn()
     for path in paths:
         for name, raw in _csv_payloads(Path(path)):
             res.files += 1
@@ -80,8 +82,6 @@ def ingest(paths: list[Path], store: Store, rules: Rules,
                 res.days.add((st.org_inn, st.period_from))
             for op in st.operations:
                 res.months.add((op.statement_date.year, op.statement_date.month))
-            if not st.operations:
-                continue
     return res
 
 

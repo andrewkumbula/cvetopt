@@ -305,6 +305,7 @@ _REWRITE_RULES: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str
 
 # Строки без правила показываем как есть, если есть один из маркеров.
 _KEEP_MARKERS: tuple[str, ...] = (
+    "выписки:",
     "ошибка",
     "останов",
     "прерван",

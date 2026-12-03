@@ -261,6 +261,22 @@ class MailConfig(BaseModel):
     archive_dir: str = ""
 
 
+class StatementsConfig(BaseModel):
+    """Выписки Альфа-Банка: письма → база → отчёты (выписки/ТЗ_выписки_01.12.2026.md)."""
+
+    enabled: bool = True
+    # Письмо банка: «Alfa-Бизнес <no-reply@alfabank.ru>», тема «Выписка за период с … по …».
+    from_contains: list[str] = Field(default_factory=lambda: ["no-reply@alfabank.ru"])
+    subject_contains: str = "Выписка за период"
+    lookback_days: int = 7
+    # Относительные пути — от корня проекта. Правила с ИНН — только локально (не в git).
+    rules_path: str = "data/statements/rules.yaml"
+    db_path: str = "data/statements/operations.sqlite"
+    inbox_dir: str = "data/statements/inbox"
+    managers_dir: str = r"D:\Data\admin\Документы из банка\Отчеты банк отдел продаж"
+    owner_dir: str = r"D:\Data\admin\Документы из банка\Альфа отчеты месячные"
+
+
 class DelmirConfig(BaseModel):
     enabled: bool = False
     # Главная редиректит на /login, но открываем явный URL формы.
@@ -298,6 +314,17 @@ class ScheduleTaskConfig(BaseModel):
         return _WEEKDAY_INDEX[self.weekday]
 
 
+class DailyScheduleConfig(BaseModel):
+    """Каждый день в hour:minute; если результата ещё нет — повтор каждые retry_every_min
+    до give_up_hour, потом предупреждение."""
+
+    enabled: bool = True
+    hour: int = 8
+    minute: int = 0
+    retry_every_min: int = 30
+    give_up_hour: int = 11
+
+
 class ScheduleConfig(BaseModel):
     """Автозапуск кнопок по расписанию, пока запущен сервер (cvetopt.exe)."""
 
@@ -311,6 +338,8 @@ class ScheduleConfig(BaseModel):
     weekly_chain: ScheduleTaskConfig = Field(
         default_factory=lambda: ScheduleTaskConfig(weekday="tuesday")
     )
+    # Выписки Альфа-Банка: письмо приходит около 07:30.
+    statements: DailyScheduleConfig = Field(default_factory=DailyScheduleConfig)
     # Зависший Excel иначе держит прогон вечно, и расписание молча встаёт навсегда.
     max_job_hours: int = 4
 
@@ -325,6 +354,7 @@ class AppYamlConfig(BaseModel):
     ecuador_create: EcuadorCreateConfig = Field(default_factory=EcuadorCreateConfig)
     delmir: DelmirConfig = Field(default_factory=DelmirConfig)
     mail: MailConfig = Field(default_factory=MailConfig)
+    statements: StatementsConfig = Field(default_factory=StatementsConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
 
 

@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS operations (
     source TEXT, loaded_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_ops_date ON operations(statement_date);
+CREATE TABLE IF NOT EXISTS files (
+    sha1 TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    processed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS statements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     org_inn TEXT NOT NULL,
@@ -42,7 +47,8 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
+        # Прогон вызывает базу из рабочих потоков (asyncio.to_thread) — по очереди, не одновременно.
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.executescript(_SCHEMA)
 
     def close(self) -> None:
@@ -121,6 +127,14 @@ class Store:
                     days.add(d)
                 d = date.fromordinal(d.toordinal() + 1)
         return days
+
+    def is_processed(self, sha1: str) -> bool:
+        return self.db.execute("SELECT 1 FROM files WHERE sha1 = ?", (sha1,)).fetchone() is not None
+
+    def mark_processed(self, sha1: str, name: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO files VALUES (?,?,?)",
+                            (sha1, name, datetime.now().isoformat(timespec="seconds")))
 
     def last_statement_day(self, org_inn: str) -> date | None:
         row = self.db.execute(
