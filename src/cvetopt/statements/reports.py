@@ -117,6 +117,7 @@ class MonthlyResult:
     path: Path
     totals: dict[tuple[str, str], Decimal] = field(default_factory=dict)  # (организация, статья) → сумма
     unknown: list[Operation] = field(default_factory=list)
+    missing_orgs: list[str] = field(default_factory=list)   # организации без месячной выписки
 
 
 def monthly_file_name(year: int, month: int) -> str:

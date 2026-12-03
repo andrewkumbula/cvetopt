@@ -120,7 +120,8 @@ async def run_statements_job(job_id: str, env: EnvSettings, *, fetch_mail: bool 
             for warn in r.unknown_org:
                 await job_log(job_id, f"Выписки: неизвестная организация — {warn}")
             days = {d for inn, d in r.days if any(o.inn == inn and o.managers_report for o in rules.organizations)}
-            months = set(r.months)
+            # Отчёт директора — только из месячной выписки: пересобираем месяцы, которые она покрыла.
+            months = set(r.monthly_months)
         if month:
             months = {month}
 
@@ -139,8 +140,14 @@ async def run_statements_job(job_id: str, env: EnvSettings, *, fetch_mail: bool 
             except ReportLocked as e:
                 await job_log(job_id, f"Выписки: {e} — закройте файл и запустите ещё раз")
                 raise
+            if mr is None:
+                await job_log(job_id, f"Выписки: за {m:02d}.{y} месячной выписки нет — отчёт директора "
+                                      "собирается только из неё (приходит 1-го числа)")
+                continue
             res.month_files.append(str(mr.path))
             res.unknown += len(mr.unknown)
+            if mr.missing_orgs:
+                await job_log(job_id, f"Выписки: в {mr.path.name} нет месячной выписки по: {', '.join(mr.missing_orgs)}")
             totals = ", ".join(f"{org} {art} {v:,.2f}".replace(",", " ") for (org, art), v in sorted(mr.totals.items()))
             await job_log(job_id, f"Выписки: {mr.path.name} — {totals or 'платежей нет'}")
             for o in mr.unknown:
@@ -154,11 +161,22 @@ async def run_statements_job(job_id: str, env: EnvSettings, *, fetch_mail: bool 
             shown = ", ".join(f"{d:%d.%m}" for d in ds[-10:])
             await job_log(job_id, f"Выписки: нет выписки {org} за {shown}" + (" …" if len(ds) > 10 else ""))
         res.yesterday_covered = not any(yesterday in ds for ds in gaps.values())
+        for org in missing_monthly(store, rules, date.today()):
+            await job_log(job_id, f"Выписки: нет месячной выписки {org} за прошлый месяц — отчёт директора не собран")
 
     if res.unknown:
         await job_step(job_id, f"Выписки: не разобрано списаний — {res.unknown}. "
                                "Они в конце месячного файла; добавьте правило в data/statements/rules.yaml")
     await job_step(job_id, "Выписки: готово")
+
+
+def missing_monthly(store: Store, rules: Rules, today: date) -> list[str]:
+    """Со 2-го числа: организации без месячной выписки за прошлый месяц."""
+    if today.day < 2:
+        return []
+    prev_last = today.replace(day=1) - timedelta(days=1)
+    a, b = _month_range(prev_last.year, prev_last.month)
+    return [o.name for o in rules.organizations if store.monthly_statement(o.inn, a, b) is None]
 
 
 def statements_status(env: EnvSettings) -> dict:
@@ -184,8 +202,13 @@ def statements_status(env: EnvSettings) -> dict:
         gaps = missing_days(store, rules, first, yesterday)
         for o in rules.organizations:
             last = store.last_statement_day(o.inn)
+            prev_last = date.today().replace(day=1) - timedelta(days=1)
+            pa, pb = _month_range(prev_last.year, prev_last.month)
+            ms = store.monthly_statement(o.inn, pa, pb)
             out["orgs"].append({"name": o.name, "last": last.isoformat() if last else "",
-                                "missing": [d.isoformat() for d in gaps.get(o.name, [])]})
+                                "missing": [d.isoformat() for d in gaps.get(o.name, [])],
+                                "monthly_month": f"{prev_last:%m.%Y}",
+                                "monthly": ms[1][:10] if ms else ""})
         from cvetopt.statements.rules import UNKNOWN, place
         a, b = _month_range(yesterday.year, yesterday.month)
         for op in store.operations(a, b):

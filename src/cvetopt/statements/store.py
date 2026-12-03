@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS files (
     name TEXT NOT NULL,
     processed_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS statement_ops (
+    statement_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    PRIMARY KEY (statement_id, key)
+);
 CREATE TABLE IF NOT EXISTS statements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     org_inn TEXT NOT NULL,
@@ -75,12 +80,15 @@ class Store:
                 )
                 if cur.rowcount:
                     new.append(op)
-            self.db.execute(
+            cur = self.db.execute(
                 "INSERT INTO statements (org_inn, account, period_from, period_to, source, ops_total, ops_new, loaded_at)"
                 " VALUES (?,?,?,?,?,?,?,?)",
                 (st.org_inn, st.account, st.period_from.isoformat(), st.period_to.isoformat(),
                  source, len(st.operations), len(new), now),
             )
+            # Какие операции были в этой выписке — чтобы собрать отчёт именно из месячной.
+            self.db.executemany("INSERT OR IGNORE INTO statement_ops VALUES (?, ?)",
+                                [(cur.lastrowid, op.key) for op in st.operations])
         return len(st.operations), new
 
     def add_empty(self, org_inn: str, account: str, day: date, source: str = "") -> None:
@@ -93,15 +101,44 @@ class Store:
                  datetime.now().isoformat(timespec="seconds")),
             )
 
+    _OP_COLS = ("SELECT o.org_inn, o.account, o.statement_date, o.d_c, o.date_oper, o.number, o.amount_kop,"
+                " o.payer_name, o.payer_inn, o.payee_name, o.payee_inn, o.kbk, o.purpose FROM operations o")
+
     def operations(self, date_from: date, date_to: date) -> list[Operation]:
-        """Операции по дате выписки в диапазоне (включительно)."""
+        """Операции по дате выписки в диапазоне (включительно), из всех выписок."""
         rows = self.db.execute(
-            "SELECT org_inn, account, statement_date, d_c, date_oper, number, amount_kop,"
-            " payer_name, payer_inn, payee_name, payee_inn, kbk, purpose"
-            " FROM operations WHERE statement_date BETWEEN ? AND ?"
-            " ORDER BY statement_date, rowid",
+            self._OP_COLS + " WHERE o.statement_date BETWEEN ? AND ? ORDER BY o.statement_date, o.rowid",
             (date_from.isoformat(), date_to.isoformat()),
         ).fetchall()
+        return self._ops(rows)
+
+    def monthly_statement(self, org_inn: str, first: date, last: date) -> tuple[str, str] | None:
+        """Последняя загруженная выписка организации, покрывающая весь месяц: (файл, когда загружена)."""
+        row = self.db.execute(
+            "SELECT id, source, loaded_at FROM statements WHERE org_inn = ? AND period_from <= ? AND period_to >= ?"
+            " ORDER BY id DESC LIMIT 1",
+            (org_inn, first.isoformat(), last.isoformat()),
+        ).fetchone()
+        return (row[1] or "", row[2]) if row else None
+
+    def monthly_operations(self, org_inn: str, first: date, last: date) -> list[Operation] | None:
+        """Операции месяца из месячной выписки организации; None — месячной выписки нет."""
+        row = self.db.execute(
+            "SELECT id FROM statements WHERE org_inn = ? AND period_from <= ? AND period_to >= ?"
+            " ORDER BY id DESC LIMIT 1",
+            (org_inn, first.isoformat(), last.isoformat()),
+        ).fetchone()
+        if not row:
+            return None
+        rows = self.db.execute(
+            self._OP_COLS + " JOIN statement_ops s ON s.key = o.key WHERE s.statement_id = ?"
+            " AND o.statement_date BETWEEN ? AND ? ORDER BY o.statement_date, o.rowid",
+            (row[0], first.isoformat(), last.isoformat()),
+        ).fetchall()
+        return self._ops(rows)
+
+    @staticmethod
+    def _ops(rows) -> list[Operation]:
         return [
             Operation(
                 org_inn=r[0], account=r[1], statement_date=date.fromisoformat(r[2]), d_c=r[3],

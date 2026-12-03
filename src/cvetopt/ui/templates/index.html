@@ -190,7 +190,17 @@
     .today { margin: 0; color: var(--stem-dark); font-weight: 600; }
     .today::first-letter { text-transform: uppercase; }
     .page-title { font-size: 2.4rem; line-height: 1.1; letter-spacing: -0.02em; margin: 0.2rem 0 1.5rem; font-weight: 700; }
-    .flow-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; margin-bottom: 2.25rem; }
+    .flow-pick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin-bottom: 2.25rem; }
+    .st-panel { margin: 0 0 1.5rem 3.25rem; max-width: 46rem; }
+    .st-panel h3 { margin: 1.25rem 0 0.4rem; font-size: 1.05rem; }
+    .st-table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+    .st-table th, .st-table td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .st-table th { color: var(--ink-soft); font-weight: 600; }
+    .st-warn { color: #b45309; }
+    .st-ok { color: var(--stem-dark); }
+    .st-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.4rem; }
+    .st-row form { margin: 0; }
+    .st-paths { font-size: 0.85rem; color: var(--ink-soft); word-break: break-all; }
     .flow-tile {
       text-align: left; padding: 0.95rem 1rem; border-radius: 12px; border: 1px solid var(--line);
       background: var(--surface); display: flex; flex-direction: column; gap: 0.2rem;
@@ -329,7 +339,7 @@
   </header>
 
   <section id="panel-run" class="tab-panel" role="tabpanel" aria-labelledby="tab-run">
-    {% set schedule = schedule|default({"biflorica": "", "weekly_chain": ""}) %}
+    {% set schedule = schedule|default({"biflorica": "", "weekly_chain": "", "statements": ""}) %}
     <p class="today" id="today"></p>
     <h1 class="page-title">Что делаем?</h1>
 
@@ -348,6 +358,11 @@
         <b>Эквадор</b>
         <span>Отчёты Biflorica{% if schedule.biflorica %}, сам запускается {{ schedule.biflorica }}{% endif %}</span>
         <em class="flow-progress" data-progress="ecuador"></em>
+      </button>
+      <button type="button" class="flow-tile" data-flow="statements" role="tab">
+        <b>Выписки</b>
+        <span>Альфа-Банк{% if schedule.statements %}, сама запускается {{ schedule.statements }}{% endif %}</span>
+        <em class="flow-progress" data-progress="statements"></em>
       </button>
     </div>
 
@@ -454,6 +469,52 @@
         </div>
       </li>
     </ol>
+
+    <ol class="flow" data-flow-body="statements" hidden>
+      <li class="step" data-step="statements-fetch" data-kind="statements">
+        <h3>Забрать выписки</h3>
+        <p>Забирает из почты выписки Альфа-Банка. По ежедневной — файл поступлений для менеджеров. По месячной (приходит 1-го числа) — отчёт директора за прошлый месяц.</p>
+        <p class="step-status"></p>
+        <div class="step-actions">
+          <form method="post" action="/run/statements" data-job-form id="statements-form">
+            <button type="submit" class="btn" data-job-btn>Забрать выписки</button>
+          </form>
+        </div>
+      </li>
+    </ol>
+    <div class="st-panel" data-flow-body="statements" hidden>
+      <p class="st-warn" id="st-error" hidden></p>
+      <h3>Выписки по организациям</h3>
+      <table class="st-table">
+        <thead><tr><th>Организация</th><th>Последняя выписка</th><th>Пропуски в этом месяце</th><th id="st-monthly-head">Месячная</th></tr></thead>
+        <tbody id="st-orgs"><tr><td colspan="4" class="muted">Загружаю…</td></tr></tbody>
+      </table>
+      <h3>Не разобрано</h3>
+      <p class="muted" id="st-unknown-empty">Новых видов списаний нет.</p>
+      <table class="st-table" id="st-unknown" hidden>
+        <thead><tr><th>Дата</th><th>Получатель</th><th>Назначение</th><th>Сумма</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="muted" id="st-unknown-hint" hidden>Эти списания не вошли в итоги. Чтобы учесть или исключить их, добавьте правило в <code>data\statements\rules.yaml</code> и пересоберите месяц.</p>
+      <h3>Пересобрать месяц</h3>
+      <p class="muted">Отчёт директора из месячной выписки — после правки правил или если файл удалили. Почту не трогает.</p>
+      <div class="st-row">
+        <input type="month" id="st-month" class="input-path" style="max-width: 11rem;">
+        <form method="post" action="/run/statements" data-job-form id="statements-month-form">
+          <button type="submit" class="btn secondary" data-job-btn>Пересобрать</button>
+        </form>
+      </div>
+      <h3>Загрузить файл вручную</h3>
+      <p class="muted">Если письмо не пришло, а выписка скачана из банка: CSV или ZIP.</p>
+      <div class="st-row">
+        <input type="text" id="st-file" class="input-path" placeholder="Путь к файлу .csv или .zip">
+        <button type="button" class="btn secondary" data-pick-target="st-file" data-pick-mode="file">Выбрать…</button>
+        <form method="post" action="/run/statements" data-job-form id="statements-file-form">
+          <button type="submit" class="btn secondary" data-job-btn>Разобрать</button>
+        </form>
+      </div>
+      <p class="st-paths" id="st-paths"></p>
+    </div>
 
     <details class="side-steps">
       <summary>Отдельные шаги</summary>
@@ -1197,6 +1258,66 @@
         mailForm.action = "/run/mail-attachments?lookback_days=" + encodeURIComponent(String(safeDays));
       });
     }
+
+    // --- Выписки Альфа-Банка ---
+    (function statementsPanel() {
+      const monthInput = document.getElementById("st-month");
+      const fileInput = document.getElementById("st-file");
+      const monthForm = document.getElementById("statements-month-form");
+      const fileForm = document.getElementById("statements-file-form");
+      if (!monthInput || !monthForm || !fileForm) return;
+      // Отчёт директора бывает за прошлый месяц (из месячной выписки 1-го числа).
+      const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
+      monthInput.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      monthForm.addEventListener("submit", (e) => {
+        if (!monthInput.value) { e.preventDefault(); monthInput.focus(); return; }
+        monthForm.action = "/run/statements?month=" + encodeURIComponent(monthInput.value);
+      });
+      fileForm.addEventListener("submit", (e) => {
+        const v = fileInput.value.trim();
+        if (!v) { e.preventDefault(); fileInput.focus(); return; }
+        fileForm.action = "/run/statements?path=" + encodeURIComponent(v);
+      });
+      const fmt = (iso) => iso ? iso.split("-").reverse().join(".") : "—";
+      const cell = (text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; return td; };
+      async function load() {
+        let j;
+        try {
+          const r = await fetch("/api/statements/status", { cache: "no-store" });
+          j = await r.json();
+        } catch (e) { return; }
+        const err = document.getElementById("st-error");
+        err.hidden = !j.error; err.textContent = j.error || "";
+        const orgs = document.getElementById("st-orgs");
+        orgs.replaceChildren();
+        (j.orgs || []).forEach(o => {
+          const tr = document.createElement("tr");
+          const miss = o.missing || [];
+          tr.append(cell(o.name), cell(fmt(o.last)),
+            miss.length ? cell(miss.map(x => fmt(x).slice(0, 5)).join(", "), "st-warn") : cell("нет", "st-ok"),
+            o.monthly ? cell(`получена ${fmt(o.monthly)}`, "st-ok") : cell("нет", "st-warn"));
+          if (o.monthly_month) document.getElementById("st-monthly-head").textContent = `Месячная за ${o.monthly_month}`;
+          orgs.append(tr);
+        });
+        if (!(j.orgs || []).length) orgs.append(Object.assign(document.createElement("tr"), { innerHTML: '<td colspan="4" class="muted">Выписок ещё нет</td>' }));
+        const unk = j.unknown || [];
+        const table = document.getElementById("st-unknown");
+        document.getElementById("st-unknown-empty").hidden = unk.length > 0;
+        document.getElementById("st-unknown-hint").hidden = unk.length === 0;
+        table.hidden = unk.length === 0;
+        const body = table.querySelector("tbody"); body.replaceChildren();
+        unk.forEach(u => {
+          const tr = document.createElement("tr");
+          tr.append(cell(fmt(u.date)), cell(`${u.payee}${u.payee_inn ? " (ИНН " + u.payee_inn + ")" : ""}`),
+            cell(u.purpose), cell(Number(u.amount).toLocaleString("ru-RU", { minimumFractionDigits: 2 })));
+          body.append(tr);
+        });
+        document.getElementById("st-paths").textContent =
+          `Отчёты менеджерам: ${j.managers_dir || "—"} · Месячные: ${j.owner_dir || "—"}`;
+      }
+      load();
+      setInterval(load, 60000);
+    })();
 
     pickFolderBtns.forEach((btn) => {
       btn.addEventListener("click", async () => {

@@ -46,7 +46,12 @@ def main() -> None:
         elif a.cmd == "month":
             y, m = (int(x) for x in a.month.split("-"))
             res = rebuild_month(store, rules, y, m, a.owner_dir)
+            if res is None:
+                print(f"за {a.month} месячной выписки нет — отчёт директора не собран")
+                return
             print(res.path)
+            if res.missing_orgs:
+                print("  нет месячной выписки:", ", ".join(res.missing_orgs))
             for (org, art), v in sorted(res.totals.items()):
                 print(f"  {org:12} {art:14} {v:>14,.2f}")
             if res.unknown:

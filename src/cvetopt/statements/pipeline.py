@@ -24,7 +24,8 @@ class IngestResult:
     operations: int = 0
     new_operations: int = 0
     empty: list[str] = field(default_factory=list)
-    monthly: list[str] = field(default_factory=list)       # месячные выписки (сверка)
+    monthly: list[str] = field(default_factory=list)       # месячные выписки
+    monthly_months: set[tuple[int, int]] = field(default_factory=set)  # месяцы, целиком покрытые месячной
     days: set[tuple[str, date]] = field(default_factory=set)   # (ИНН, дата выписки) — для отчёта менеджерам
     months: set[tuple[int, int]] = field(default_factory=set)
     new_in_monthly: int = 0   # операции, которых не было в дневных выписках
@@ -78,6 +79,7 @@ def ingest(paths: list[Path], store: Store, rules: Rules,
             if st.is_monthly:
                 res.monthly.append(name)
                 res.new_in_monthly += len(new)
+                res.monthly_months |= full_months(st.period_from, st.period_to)
             else:
                 res.days.add((st.org_inn, st.period_from))
             for op in st.operations:
@@ -85,15 +87,15 @@ def ingest(paths: list[Path], store: Store, rules: Rules,
     return res
 
 
-def month_note(store: Store, rules: Rules, year: int, month: int, monthly_loaded: bool) -> str:
-    first = date(year, month, 1)
-    last = date(year, month, calendar.monthrange(year, month)[1])
-    lasts = [d for o in rules.organizations if (d := store.last_statement_day(o.inn))]
-    upto = min(min(lasts), last) if lasts else first
-    tail = "Сводка наверху листа всегда на этом месте — на неё можно ссылаться."
-    if monthly_loaded:
-        return f"Сверено с месячной выпиской Альфа-Банка. {tail}"
-    return f"По выпискам Альфа-Банка по {upto:%d.%m.%Y} включительно. {tail}"
+def full_months(period_from: date, period_to: date) -> set[tuple[int, int]]:
+    """Месяцы, целиком попавшие в период выписки (01.10–01.12 → октябрь и ноябрь)."""
+    out, y, m = set(), period_from.year, period_from.month
+    while (y, m) <= (period_to.year, period_to.month):
+        first, last = date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])
+        if period_from <= first and period_to >= last:
+            out.add((y, m))
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
 
 
 def missing_days(store: Store, rules: Rules, date_from: date, date_to: date) -> dict[str, list[date]]:
@@ -111,13 +113,29 @@ def missing_days(store: Store, rules: Rules, date_from: date, date_to: date) -> 
     return out
 
 
-def rebuild_month(store: Store, rules: Rules, year: int, month: int, out_dir: Path,
-                  monthly_loaded: bool = False) -> MonthlyResult:
+def rebuild_month(store: Store, rules: Rules, year: int, month: int, out_dir: Path) -> MonthlyResult | None:
+    """Отчёт директора за месяц — только из месячной выписки (приходит 1-го числа).
+    None — месячной выписки за этот месяц нет ни по одной организации."""
     first = date(year, month, 1)
     last = date(year, month, calendar.monthrange(year, month)[1])
-    ops = store.operations(first, last)
-    return build_monthly(year, month, ops, rules, out_dir,
-                         month_note(store, rules, year, month, monthly_loaded))
+    ops: list = []
+    got, missing = [], []
+    for o in rules.organizations:
+        part = store.monthly_operations(o.inn, first, last)
+        if part is None:
+            missing.append(o.name)
+        else:
+            ops += part
+            got.append(o.name)
+    if not got:
+        return None
+    tail = "Сводка наверху листа всегда на этом месте — на неё можно ссылаться."
+    note = f"По месячной выписке Альфа-Банка за {first:%m.%Y}. {tail}"
+    if missing:
+        note = f"По месячной выписке Альфа-Банка за {first:%m.%Y}; нет месячной выписки: {', '.join(missing)}. {tail}"
+    res = build_monthly(year, month, ops, rules, out_dir, note)
+    res.missing_orgs = missing
+    return res
 
 
 def rebuild_managers_day(store: Store, rules: Rules, day: date, out_dir: Path) -> list[tuple[Path, int]]:

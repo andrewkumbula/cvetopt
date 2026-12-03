@@ -241,6 +241,24 @@ def _(ctx: Context) -> str:
     return f"по {yesterday:%d.%m} включительно"
 
 
+@check("Выписки: месячная за прошлый месяц")
+def _(ctx: Context) -> str:
+    from cvetopt.statements.job import missing_monthly
+    from cvetopt.statements.rules import load_rules
+    from cvetopt.statements.store import Store
+    p = _statements_paths(ctx)
+    if not p.rules.exists() or not p.db.exists():
+        raise SkipCheck("выписок ещё не было")
+    if date.today().day < 2:
+        raise SkipCheck("месячная приходит 1-го числа — проверяем со 2-го")
+    with Store(p.db) as store:
+        missing = missing_monthly(store, load_rules(p.rules), date.today())
+    if missing:
+        raise RuntimeError(f"нет месячной выписки: {', '.join(missing)} — отчёт директора не собран; "
+                           "проверьте рассылку месячной выписки в Альфа-Бизнесе или загрузите файл вручную")
+    return "получена по всем организациям"
+
+
 # --- Сеть ----------------------------------------------------------------------------
 
 

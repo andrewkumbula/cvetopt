@@ -151,8 +151,12 @@ class PipelineTests(unittest.TestCase):
                 row("D", "3490,00", payee=a, text="Комиссия за обсл.счета", number="3"),
                 row("D", "2450,00", payee=a, text="Возвр. по согл. в СБП", number="4"),
                 row("D", "500,00", payee=("Новый", "999"), number="5")]
-        ingest([write_csv(self.dir, "d.csv", rows)], self.store, RULES)
+        nov = ("01.11.2026", "30.11.2026")
+        ingest([write_csv(self.dir, "m.csv", [dict(r, b_date=nov[0], m_date=nov[1]) for r in rows])],
+               self.store, RULES)
         res = rebuild_month(self.store, RULES, 2026, 11, self.dir / "o")
+        self.assertEqual(res.missing_orgs, ["ИП Пример"])
+        self.assertIn("нет месячной выписки: ИП Пример", load_workbook(res.path).active["A2"].value)
         self.assertEqual(res.totals[(ORG1_NAME, "Налоги")], Decimal("1393.00"))
         self.assertEqual(res.totals[(ORG1_NAME, "Банк")], Decimal("3490.00"))
         self.assertEqual(len(res.unknown), 1)
@@ -165,6 +169,26 @@ class PipelineTests(unittest.TestCase):
         first = int(re.search(r"\(I(\d+):", f).group(1))
         self.assertEqual(float(ws.cell(first, 9).value), 1393.0)
         self.assertIn(f"{UNKNOWN} — списания без правила, в итоги не вошли", cells)
+
+    def test_owner_report_only_from_monthly_statement(self):
+        """Дневные выписки отчёт директора не создают; из месячной берутся только её операции."""
+        tax = row("D", "1393,00", kbk="18201061201010000510", number="1", day="06.11.2026")
+        ingest([write_csv(self.dir, "d.csv", [tax])], self.store, RULES)
+        self.assertIsNone(rebuild_month(self.store, RULES, 2026, 11, self.dir / "o"))
+        extra = row("D", "100,00", kbk="18201061201010000510", number="2", day="07.11.2026")
+        r = ingest([write_csv(self.dir, "d2.csv", [extra])], self.store, RULES)   # только дневная
+        self.assertEqual(r.monthly_months, set())
+        m = ingest([write_csv(self.dir, "m.csv", [dict(tax, b_date="01.11.2026", m_date="30.11.2026")])],
+                   self.store, RULES)
+        self.assertEqual(m.monthly_months, {(2026, 11)})
+        res = rebuild_month(self.store, RULES, 2026, 11, self.dir / "o")
+        self.assertEqual(res.totals[(ORG1_NAME, "Налоги")], Decimal("1393.00"))   # без дневной на 100
+
+    def test_full_months(self):
+        from cvetopt.statements.pipeline import full_months
+        self.assertEqual(full_months(date(2026, 10, 1), date(2026, 12, 1)), {(2026, 10), (2026, 11)})
+        self.assertEqual(full_months(date(2026, 12, 1), date(2026, 12, 1)), set())
+        self.assertEqual(full_months(date(2026, 12, 1), date(2026, 12, 31)), {(2026, 12)})
 
     def test_missing_days(self):
         ingest([write_csv(self.dir, "d.csv", [row("D", "1,00", day="02.11.2026")])], self.store, RULES)
@@ -182,6 +206,9 @@ class RealStatementsRegression(unittest.TestCase):
         rules = load_rules(REAL_RULES)
         with tempfile.TemporaryDirectory() as t, Store(Path(t) / "ops.sqlite") as store:
             ingest(sorted(REAL.glob("*.csv")) + sorted(REAL.glob("*.zip")), store, rules)
+            for ym in exp.get("no_monthly", []):
+                y, m = (int(x) for x in ym.split("-"))
+                self.assertIsNone(rebuild_month(store, rules, y, m, Path(t)), ym)
             for ym, totals in exp["months"].items():
                 y, m = (int(x) for x in ym.split("-"))
                 res = rebuild_month(store, rules, y, m, Path(t))
