@@ -184,6 +184,22 @@ class PipelineTests(unittest.TestCase):
         res = rebuild_month(self.store, RULES, 2026, 11, self.dir / "o")
         self.assertEqual(res.totals[(ORG1_NAME, "Налоги")], Decimal("1393.00"))   # без дневной на 100
 
+    def test_partial_period_gives_managers_days_not_owner_report(self):
+        """Выгрузка 28.11–30.11: менеджерам — каждый день периода, директору — ничего."""
+        per = ("28.11.2026", "30.11.2026")
+        rows = [row("C", "500,00", payer=("ИП Покупатель", "999999999999"), day="29.11.2026", period=per)]
+        r = ingest([write_csv(self.dir, "p.csv", rows)], self.store, RULES)
+        self.assertEqual(r.monthly, [])
+        self.assertEqual(r.multiday, ["p.csv"])
+        self.assertEqual({d for _, d in r.days}, {date(2026, 11, 28), date(2026, 11, 29), date(2026, 11, 30)})
+        self.assertIsNone(rebuild_month(self.store, RULES, 2026, 11, self.dir / "o"))
+        self.assertEqual(missing_days(self.store, RULES, date(2026, 11, 28), date(2026, 11, 30)).get(ORG1_NAME), None)
+
+    def test_monthly_does_not_add_managers_days(self):
+        nov = ("01.11.2026", "30.11.2026")
+        r = ingest([write_csv(self.dir, "m.csv", [row("D", "1,00", period=nov)])], self.store, RULES)
+        self.assertEqual((r.monthly, r.days), (["m.csv"], set()))
+
     def test_full_months(self):
         from cvetopt.statements.pipeline import full_months
         self.assertEqual(full_months(date(2026, 10, 1), date(2026, 12, 1)), {(2026, 10), (2026, 11)})

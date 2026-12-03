@@ -117,6 +117,9 @@ async def run_statements_job(job_id: str, env: EnvSettings, *, fetch_mail: bool 
                 tail = (f"; операций, которых не было в дневных выписках: {r.new_in_monthly}"
                         if r.new_in_monthly else "; всё совпало с дневными выписками")
                 await job_log(job_id, f"Выписки: месячная выписка {', '.join(r.monthly)}{tail}")
+            if r.multiday:
+                await job_log(job_id, f"Выписки: за несколько дней (не за целый месяц — отчёт директора "
+                                      f"по ней не собирается, менеджерам — за каждый день): {', '.join(r.multiday)}")
             for warn in r.unknown_org:
                 await job_log(job_id, f"Выписки: неизвестная организация — {warn}")
             days = {d for inn, d in r.days if any(o.inn == inn and o.managers_report for o in rules.organizations)}

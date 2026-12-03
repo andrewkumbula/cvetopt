@@ -39,6 +39,7 @@ def main() -> None:
             print(f"файлов {r.files}, операций {r.operations}, новых {r.new_operations}")
             if r.empty: print("пустые:", ", ".join(r.empty))
             if r.monthly: print(f"месячные: {', '.join(r.monthly)} (новых из них {r.new_in_monthly})")
+            if r.multiday: print("за несколько дней (не месячные):", ", ".join(r.multiday))
             if r.unknown_org: print("неизвестные организации:", "; ".join(r.unknown_org))
         elif a.cmd == "managers":
             for path, n in rebuild_managers_day(store, rules, a.day, a.managers_dir):

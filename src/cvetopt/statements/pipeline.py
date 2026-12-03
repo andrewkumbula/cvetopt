@@ -24,7 +24,8 @@ class IngestResult:
     operations: int = 0
     new_operations: int = 0
     empty: list[str] = field(default_factory=list)
-    monthly: list[str] = field(default_factory=list)       # месячные выписки
+    monthly: list[str] = field(default_factory=list)       # месячные выписки (покрывают месяц целиком)
+    multiday: list[str] = field(default_factory=list)      # за несколько дней, но не за целый месяц
     monthly_months: set[tuple[int, int]] = field(default_factory=set)  # месяцы, целиком покрытые месячной
     days: set[tuple[str, date]] = field(default_factory=set)   # (ИНН, дата выписки) — для отчёта менеджерам
     months: set[tuple[int, int]] = field(default_factory=set)
@@ -76,12 +77,21 @@ def ingest(paths: list[Path], store: Store, rules: Rules,
             total, new = store.add(st, source=name)
             res.operations += total
             res.new_operations += len(new)
-            if st.is_monthly:
+            covered = full_months(st.period_from, st.period_to)
+            if covered:
+                # Месячная: по ней — отчёт директора. Отчёты менеджерам за весь месяц не перезаписываем.
                 res.monthly.append(name)
                 res.new_in_monthly += len(new)
-                res.monthly_months |= full_months(st.period_from, st.period_to)
+                res.monthly_months |= covered
             else:
-                res.days.add((st.org_inn, st.period_from))
+                # Дневная или за несколько дней (ручная выгрузка 05.11–30.11) — отчёт менеджерам
+                # за каждый день периода, в т.ч. «Поступлений нет».
+                if st.is_monthly:
+                    res.multiday.append(name)
+                d = st.period_from
+                while d <= st.period_to:
+                    res.days.add((st.org_inn, d))
+                    d += timedelta(days=1)
             for op in st.operations:
                 res.months.add((op.statement_date.year, op.statement_date.month))
     return res
