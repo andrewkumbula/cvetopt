@@ -9,7 +9,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import uvicorn
@@ -118,6 +118,16 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.s.shipments()[0]["expired"])
         self.s.sync_deals([shipment(days=400)])
         self.assertEqual(self.s.shipments(), [])
+
+    def test_photos_are_kept_half_a_year_after_sending(self):
+        self.entry({"60": 1})
+        self.s.queue_shipment(self.boss, 7)
+        self.s.set_result(70, "sent", portal_id=5)
+        for days, left in ((179, 1), (181, 0)):
+            sent = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+            self.s._db.execute("UPDATE claims SET updated=?", (sent,))
+            self.s.cleanup()
+            self.assertEqual(len(list(self.s.photos_dir.iterdir())), left)
 
     def test_photo_types(self):
         with self.assertRaises(ClaimError):

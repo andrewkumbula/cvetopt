@@ -462,7 +462,7 @@ class Store:
                 (state, error[:500], portal_id, _now(), deal_id),
             )
 
-    def cleanup(self, *, photo_days: int = 60) -> None:
+    def cleanup(self, *, photo_days: int = 180) -> None:
         """Фото без записи — через сутки, фото отправленных рекламаций — через photo_days."""
         now = datetime.now(UTC)
         day = (now - timedelta(days=1)).isoformat()
