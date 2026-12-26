@@ -11,7 +11,12 @@ from xlrd.sheet import Sheet
 from xlutils.copy import copy as xlutils_copy
 from xlwt import Worksheet
 
-from cvetopt.core.settings import BalanceAutoBlockConfig, BalanceAutoClearRange, BalanceAutoConfig
+from cvetopt.core.settings import (
+    BalanceAutoBlockConfig,
+    BalanceAutoClearRange,
+    BalanceAutoConfig,
+    BalanceAutoGypsophilaConfig,
+)
 
 _XL_FORMULA = 2
 
@@ -22,6 +27,7 @@ class FlightFillRow:
     weight: float
     awb: str
     price: float
+    gypsophila: bool = False
 
 
 _CELL_REF = re.compile(r"^([A-Za-z]+)(\d+)$")
@@ -139,13 +145,56 @@ def _write_block_xlwt(
     return written, skipped
 
 
+def _force_clear_block_values_xlwt(ws: Worksheet, block: BalanceAutoBlockConfig) -> None:
+    """Вес, АВБ и сумма прошлого прогона: xlrd не отличает числа от формул, и
+    clear_ranges_preserve_formulas числа не стирает."""
+    for which in ("w", "a", "p"):
+        c = _col_to_idx(block, which)
+        for r in range(block.first_data_row_excel - 1, block.last_data_row_excel):
+            ws.write(r, c, "")
+
+
+def split_gypsophila(
+    cfg: BalanceAutoConfig, flights: list[FlightFillRow]
+) -> tuple[list[FlightFillRow], list[FlightFillRow]]:
+    """(Эквадор без гипсофилы, гипсофила). Выключено — всё в первой части."""
+    ec = [f for f in flights if f.platform == "ecuador"]
+    if not cfg.gypsophila.enabled:
+        return ec, []
+    return [f for f in ec if not f.gypsophila], [f for f in ec if f.gypsophila]
+
+
+def gypsophila_cells(
+    gcfg: BalanceAutoGypsophilaConfig, gyp: list[FlightFillRow]
+) -> list[tuple[int, int, float | None]]:
+    """(строка, колонка, значение) 0-based; None — очистить: в этой поставке гипсофилы нет."""
+    weight = round(sum(f.weight for f in gyp), 2) if gyp else None
+    price = round(sum(f.price for f in gyp), 2) if gyp else None
+    return [(*parse_excel_cell(gcfg.weight_cell), weight), (*parse_excel_cell(gcfg.price_cell), price)]
+
+
+def _gypsophila_notes(main: list[FlightFillRow], gyp: list[FlightFillRow]) -> list[str]:
+    if not gyp:
+        return ["Гипсофила: в этой поставке не найдена."]
+    notes = [
+        f"Гипсофила: вес {sum(f.weight for f in gyp):g}, сумма {sum(f.price for f in gyp):g} — отдельной строкой."
+    ]
+    known = {k for f in main for k in _awb_match_keys(f.awb)}
+    for f in gyp:
+        if not _awb_match_keys(f.awb) & known:
+            notes.append(
+                f"ВНИМАНИЕ: у гипсофилы своя накладная AWB {f.awb} — «Транспорт трак» по ней не подставится."
+            )
+    return notes
+
+
 def _apply_balance_flights_xlwt(
     path: Path,
     cfg: BalanceAutoConfig,
     flights: list[FlightFillRow],
     notes: list[str],
 ) -> tuple[int, int, int, int]:
-    ec = [f for f in flights if f.platform == "ecuador"]
+    ec, gyp = split_gypsophila(cfg, flights)
     co = [f for f in flights if f.platform == "colombia"]
 
     rb = xlrd.open_workbook(str(path), formatting_info=True)
@@ -165,6 +214,13 @@ def _apply_balance_flights_xlwt(
             f"Дополнительно очищено {forced} ячеек в колонках force_clear_cols "
             f"(строки данных; формулы в этих ячейках сброшены, итоги пересчитаются).",
         )
+
+    _force_clear_block_values_xlwt(ws, cfg.ecuador)
+    _force_clear_block_values_xlwt(ws, cfg.colombia)
+    if cfg.gypsophila.enabled:
+        for r, c, value in gypsophila_cells(cfg.gypsophila, gyp):
+            ws.write(r, c, "" if value is None else value)
+        notes.extend(_gypsophila_notes(ec, gyp))
 
     we, oe = _write_block_xlwt(ws, cfg.ecuador, ec)
     wc, oc = _write_block_xlwt(ws, cfg.colombia, co)
@@ -525,6 +581,46 @@ def _write_block_xlwings(
     return written, skipped
 
 
+def total_counts_gypsophila(formula: str, weight_cell: str) -> bool:
+    """Есть ли ячейка гипсофилы в формуле «Итог» — прямой ссылкой или внутри диапазона."""
+    f = formula.replace("$", "").upper()
+    if not f.startswith("="):
+        return False
+    row, col = parse_excel_cell(weight_cell)
+    for m in re.finditer(r"([A-Z]+\d+)(?::([A-Z]+\d+))?", f):
+        r1, c1 = parse_excel_cell(m[1])
+        r2, c2 = parse_excel_cell(m[2] or m[1])
+        if min(r1, r2) <= row <= max(r1, r2) and min(c1, c2) <= col <= max(c1, c2):
+            return True
+    return False
+
+
+def _write_gypsophila_xlwings(
+    sheet: Any,
+    cfg: BalanceAutoConfig,
+    main: list[FlightFillRow],
+    gyp: list[FlightFillRow],
+    notes: list[str],
+) -> None:
+    gcfg = cfg.gypsophila
+    for (r, c, value), ref in zip(
+        gypsophila_cells(gcfg, gyp), (gcfg.weight_cell, gcfg.price_cell), strict=True
+    ):
+        if _xlwings_cell_has_formula(sheet, r + 1, c + 1):
+            notes.append(f"ВНИМАНИЕ: в ячейке {ref} формула — гипсофила туда не записана, проверьте файл.")
+            continue
+        sheet.range((r + 1, c + 1)).value = value
+    notes.extend(_gypsophila_notes(main, gyp))
+    if gyp:
+        tr, tc = parse_excel_cell(gcfg.total_weight_cell)
+        formula = _flatten_formula_value(sheet.range((tr + 1, tc + 1)).formula)
+        if not total_counts_gypsophila(formula, gcfg.weight_cell):
+            notes.append(
+                f"ВНИМАНИЕ: «Итог» веса в {gcfg.total_weight_cell} не учитывает {gcfg.weight_cell} — "
+                "«Вес в таблицу» меньше на вес гипсофилы. Добавьте к формуле +" + gcfg.weight_cell + "."
+            )
+
+
 def _apply_balance_flights_xlwings(
     path: Path,
     cfg: BalanceAutoConfig,
@@ -533,7 +629,7 @@ def _apply_balance_flights_xlwings(
 ) -> tuple[int, int, int, int]:
     import xlwings as xw
 
-    ec = [f for f in flights if f.platform == "ecuador"]
+    ec, gyp = split_gypsophila(cfg, flights)
     co = [f for f in flights if f.platform == "colombia"]
 
     app = xw.App(visible=False, add_book=False)
@@ -550,6 +646,9 @@ def _apply_balance_flights_xlwings(
                 f"Дополнительно очищено {forced} ячеек в колонках force_clear_cols "
                 f"(строки данных; формулы в этих ячейках сброшены, итоги пересчитаются).",
             )
+
+        if cfg.gypsophila.enabled:
+            _write_gypsophila_xlwings(sht, cfg, ec, gyp, notes)
 
         we, oe = _write_block_xlwings(sht, cfg.ecuador, ec)
         wc, oc = _write_block_xlwings(sht, cfg.colombia, co)

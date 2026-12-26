@@ -18,6 +18,7 @@ from cvetopt.core.settings import (
     _resolve_selection,
     merged_playwright,
 )
+from cvetopt.scrapers.awb_pdf import check_gypsophila
 from cvetopt.scrapers.biflorica_route import open_biflorica, with_host
 
 LogFn = Callable[[str], Awaitable[None]]
@@ -267,7 +268,21 @@ async def scrape_balance_flights(
             await log(f"Пропуск (не удалось разобрать сумму списания): {debit_txt!r}")
             continue
 
-        buffer.append((fd, FlightFillRow(platform=plat, weight=w, awb=awb, price=price)))
+        gyp = False
+        if plat == "ecuador" and cfg.gypsophila.enabled:
+            links = row.locator('a[href*="GetFile"]')
+            href = await links.first.get_attribute("href") if await links.count() else None
+            verdict = await check_gypsophila(page, href, w, cfg.gypsophila)
+            gyp = verdict.is_gypsophila
+            if verdict.problem:
+                await log(
+                    f"ВНИМАНИЕ: не удалось проверить гипсофилу, AWB {awb}, вес {w:g}: {verdict.problem}. "
+                    "Строка записана как обычный груз."
+                )
+
+        buffer.append(
+            (fd, FlightFillRow(platform=plat, weight=w, awb=awb, price=price, gypsophila=gyp))
+        )
 
     buffer.sort(key=lambda t: t[0])
     out = [row for _, row in buffer]

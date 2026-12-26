@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from loguru import logger
 
+from cvetopt.claims import worker as claims_worker
 from cvetopt.core import day_log, run_history, vpn_tunnel
 from cvetopt.core.job_chains import run_balance_auto_and_delmir
 from cvetopt.core.job_manager import job_manager
@@ -69,6 +70,7 @@ async def _start_scheduler() -> None:
 
     asyncio.create_task(start_scheduler())
     asyncio.create_task(_backfill_run_history())
+    asyncio.create_task(claims_worker.start_worker())
 
 
 async def _backfill_run_history() -> None:
@@ -123,6 +125,7 @@ async def index(request: Request) -> HTMLResponse:
             "runtime_settings": runtime_settings.model_dump(),
             "schedule": _schedule_labels(env),
             "vpn_auto": vpn_tunnel.configured(env),
+            "claims_enabled": env.yaml_config().claims.enabled,
         },
     )
 
@@ -147,6 +150,11 @@ def _schedule_labels(env: EnvSettings) -> dict[str, str]:
                   if sched.enabled and st.enabled and env.yaml_config().statements.enabled else "")
     return {"biflorica": _label(sched.biflorica), "weekly_chain": _label(sched.weekly_chain),
             "statements": statements}
+
+
+@app.get("/api/claims")
+async def api_claims() -> JSONResponse:
+    return JSONResponse(claims_worker.status(EnvSettings()))
 
 
 @app.get("/api/today")

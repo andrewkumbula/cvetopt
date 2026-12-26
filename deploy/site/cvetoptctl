@@ -1,0 +1,5 @@
+#!/bin/sh
+# Сотрудники сайта: cvetoptctl add "Имя" [--manager] | invite <id> | off <id> | users
+. /etc/cvetopt/env
+cd /opt/cvetopt && exec sudo -u cvetopt env CLAIMS_DATA_DIR=/var/lib/cvetopt CLAIMS_PUBLIC_URL="$CLAIMS_PUBLIC_URL" \
+  PYTHONPATH=/opt/cvetopt/app:/opt/cvetopt/lib PYTHONDONTWRITEBYTECODE=1 python3 -m cvetopt.claims "$@"

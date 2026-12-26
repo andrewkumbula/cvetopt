@@ -120,6 +120,18 @@ class BalanceAutoClearRange(BaseModel):
     bottom_right: str = "P19"
 
 
+class BalanceAutoGypsophilaConfig(BaseModel):
+    """Гипсофила Эквадора — отдельной строкой: признак ищем в PDF накладной каждого списания."""
+
+    enabled: bool = False
+    marker: str = "B-GYP.LATIN"
+    weight_cell: str = "K21"
+    price_cell: str = "N21"
+    # Итог веса: должен учитывать weight_cell, иначе «Вес в таблицу» вычтет гипсофилу дважды.
+    total_weight_cell: str = "K20"
+    pdf_timeout_ms: int = 30_000
+
+
 class BalanceAutoConfig(BaseModel):
     enabled: bool = True
     workbook_path: str = "Auto_new.xls"
@@ -160,6 +172,7 @@ class BalanceAutoConfig(BaseModel):
             force_clear_cols=["C"],
         )
     )
+    gypsophila: BalanceAutoGypsophilaConfig = Field(default_factory=BalanceAutoGypsophilaConfig)
 
 
 class Auto1PipelineConfig(BaseModel):
@@ -325,6 +338,18 @@ class DailyScheduleConfig(BaseModel):
     give_up_hour: int = 11
 
 
+class ClaimsConfig(BaseModel):
+    """Связь с сайтом рекламаций. Адрес и ключ — в .env (CLAIMS_SITE_URL, CLAIMS_SYNC_TOKEN)."""
+
+    enabled: bool = False
+    # false — программа заполняет окно на Biflorica, но создание рекламации не пропускает.
+    live: bool = False
+    # Поставки не старше стольких дней от вылета.
+    days: int = 25
+    poll_seconds: int = 60
+    sync_minutes: int = 120
+
+
 class ScheduleConfig(BaseModel):
     """Автозапуск кнопок по расписанию, пока запущен сервер (cvetopt.exe)."""
 
@@ -356,6 +381,7 @@ class AppYamlConfig(BaseModel):
     mail: MailConfig = Field(default_factory=MailConfig)
     statements: StatementsConfig = Field(default_factory=StatementsConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
+    claims: ClaimsConfig = Field(default_factory=ClaimsConfig)
 
 
 def load_yaml_config(path: Path) -> AppYamlConfig:
@@ -382,6 +408,10 @@ class EnvSettings(BaseSettings):
     mail_email: str = ""
     mail_password: str = ""
     mail_imap_host: str = ""
+
+    # Сайт рекламаций (config.yaml → claims).
+    claims_site_url: str = ""
+    claims_sync_token: str = ""
 
     app_host: str = "127.0.0.1"
     app_port: int = 8000

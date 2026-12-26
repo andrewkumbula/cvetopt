@@ -1,0 +1,24 @@
+# /etc/systemd/system/cvetopt.service
+[Unit]
+Description=Сайт ЦветОпт (FastAPI, за nginx)
+After=network-online.target
+[Service]
+User=cvetopt
+# CLAIMS_SYNC_TOKEN=…, CLAIMS_PUBLIC_URL=… — root:root 600
+EnvironmentFile=/etc/cvetopt/env
+Environment=CLAIMS_DATA_DIR=/var/lib/cvetopt PYTHONPATH=/opt/cvetopt/app:/opt/cvetopt/lib PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/cvetopt
+ExecStart=/usr/bin/python3 -m cvetopt.claims serve --port 9462
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cvetopt
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+MemoryMax=192M
+[Install]
+WantedBy=multi-user.target

@@ -190,7 +190,7 @@
     .today { margin: 0; color: var(--stem-dark); font-weight: 600; }
     .today::first-letter { text-transform: uppercase; }
     .page-title { font-size: 2.4rem; line-height: 1.1; letter-spacing: -0.02em; margin: 0.2rem 0 1.5rem; font-weight: 700; }
-    .flow-pick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin-bottom: 2.25rem; }
+    .flow-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.75rem; margin-bottom: 2.25rem; }
     .st-panel { margin: 0 0 1.5rem 3.25rem; max-width: 46rem; }
     .st-panel h3 { margin: 1.25rem 0 0.4rem; font-size: 1.05rem; }
     .st-table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
@@ -364,6 +364,13 @@
         <span>Альфа-Банк{% if schedule.statements %}, сама запускается {{ schedule.statements }}{% endif %}</span>
         <em class="flow-progress" data-progress="statements"></em>
       </button>
+      {% if claims_enabled|default(false) %}
+      <button type="button" class="flow-tile" data-flow="claims" role="tab">
+        <b>Брак</b>
+        <span>Рекламации Biflorica с телефона</span>
+        <em id="claims-tile"></em>
+      </button>
+      {% endif %}
     </div>
 
     {# Шаг: data-kind — кнопка, чей сегодняшний прогон отмечает шаг сделанным;
@@ -515,6 +522,28 @@
       </div>
       <p class="st-paths" id="st-paths"></p>
     </div>
+
+    {% if claims_enabled|default(false) %}
+    <div class="st-panel" data-flow-body="claims" hidden style="margin-left:0">
+      <p>Кладовщик и магазины отмечают брак с телефона, старший проверяет и отправляет. Программа сама передаёт на сайт поставки и заводит рекламации на Biflorica.</p>
+      <p id="claims-state" class="muted">Проверяю связь…</p>
+      <a id="claims-link" class="btn primary" style="display:inline-block;padding:0.45rem 0.9rem;border-radius:8px;text-decoration:none" target="_blank" rel="noopener" hidden>Открыть рекламации</a>
+    </div>
+    <script>
+      (async () => {
+        const state = document.getElementById("claims-state"), link = document.getElementById("claims-link");
+        try {
+          const j = await (await fetch("/api/claims", { cache: "no-store" })).json();
+          if (j.url) { link.href = j.url; link.hidden = false; }
+          state.className = j.error ? "st-warn" : "muted";
+          state.textContent = j.error ? `Нет связи с сайтом рекламаций: ${j.error}`
+            : (j.last_ok ? `На связи, ${j.last_ok.slice(11, 16)}. ` : "Подключаюсь. ")
+              + (j.live ? "Рекламации отправляются на Biflorica." : "Включена проверка: формы заполняются, но ничего не отправляется.");
+          document.getElementById("claims-tile").textContent = j.error ? "Нет связи" : j.live ? "" : "Режим проверки";
+        } catch (e) { state.textContent = "Не удалось узнать состояние."; }
+      })();
+    </script>
+    {% endif %}
 
     <details class="side-steps">
       <summary>Отдельные шаги</summary>

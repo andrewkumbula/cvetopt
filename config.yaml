@@ -71,6 +71,15 @@ balance_auto:
     price_col: "F"
     transport_col: "C"
     force_clear_cols: ["C"]
+  # Гипсофила Эквадора: вес и сумма — в строку «Гипсофила», а не в строки 15–19.
+  # Включать после правки формулы «Итог» веса в Auto_new.xls: K20 = СУММ(K15:K19)+K21,
+  # иначе «Вес в таблицу» получится меньше на вес гипсофилы.
+  gypsophila:
+    enabled: false
+    marker: "B-GYP.LATIN"
+    weight_cell: "K21"
+    price_cell: "N21"
+    total_weight_cell: "K20"
 
 # Лист auto1: Scan → Import → Calculate → Sort → for sklad (макросы в Auto_new.xls, Windows + Excel).
 auto1_pipeline:
@@ -189,3 +198,14 @@ schedule:
     give_up_hour: 11
   # Прогон дольше этого — считаем зависшим и снимаем (иначе расписание встанет навсегда).
   max_job_hours: 4
+
+# Рекламации Biflorica с телефона: сайт отдельно, программа отдаёт ему сделки и отправляет готовое.
+claims:
+  # Начинает работать, только когда в .env заданы CLAIMS_SITE_URL и CLAIMS_SYNC_TOKEN.
+  enabled: true
+  # false — только проверка: окно на Biflorica заполняется, но рекламация НЕ создаётся.
+  # Отправленную рекламацию удалить нельзя.
+  live: false
+  days: 25
+  poll_seconds: 60
+  sync_minutes: 120
