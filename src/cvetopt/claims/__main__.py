@@ -1,4 +1,4 @@
-"""python -m cvetopt.claims serve | add "Имя" [--manager] | invite <id> | off <id> | users | sync"""
+"""python -m cvetopt.claims serve | add <логин> "Имя" --role admin | reset <id> | on <id> | off <id> | users | sync"""
 
 from __future__ import annotations
 
@@ -16,9 +16,10 @@ def main() -> None:
     serve = sub.add_parser("serve")
     serve.add_argument("--port", type=int, default=9462)
     add = sub.add_parser("add")
+    add.add_argument("login")
     add.add_argument("name")
-    add.add_argument("--manager", action="store_true", help="может отправлять и удалять чужое")
-    for name in ("invite", "off"):
+    add.add_argument("--role", default="warehouse", help="warehouse, shop, senior или admin")
+    for name in ("reset", "on", "off"):
         sub.add_parser(name).add_argument("id", type=int)
     sub.add_parser("users")
     sub.add_parser("sync", help="один обмен программы с сайтом")
@@ -43,18 +44,22 @@ def main() -> None:
         uvicorn.run(app, host="127.0.0.1", port=a.port, access_log=False)
         return
 
-    from cvetopt.claims.store import Store
+    from cvetopt.claims.store import ROLES, ClaimError, Store
 
     store = Store(data)
-    if a.cmd == "users":
-        for u in store.users():
-            print(u["id"], u["name"], "старший" if u["manager"] else "", "" if u["active"] else "отключён")
-    elif a.cmd == "off":
-        store.disable_user(a.id)
-        print("Отключён")
-    else:
-        user_id = store.add_user(a.name, a.manager) if a.cmd == "add" else a.id
-        print(f"{a.url.rstrip('/')}/i/{store.new_invite(user_id)}")
+    try:
+        if a.cmd == "users":
+            for u in store.users():
+                print(u["id"], u["login"], u["name"], ROLES[u["role"]][0], "" if u["active"] else "отключён")
+        elif a.cmd == "add":
+            print("Пароль:", store.add_user(a.login, a.name, a.role)[1])
+        elif a.cmd == "reset":
+            print("Новый пароль:", store.reset_password(a.id))
+        else:
+            store.set_active(a.id, a.cmd == "on")
+            print("Включён" if a.cmd == "on" else "Отключён")
+    except ClaimError as e:
+        raise SystemExit(str(e)) from e
 
 
 if __name__ == "__main__":

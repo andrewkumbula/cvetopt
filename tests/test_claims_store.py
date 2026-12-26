@@ -1,11 +1,13 @@
 """Сайт рекламаций: записи о браке, вход, обмен с программой."""
 
 import json
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
@@ -35,8 +37,8 @@ class StoreTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.s = Store(Path(temp.name))
         self.addCleanup(self.s.close)
-        self.worker = {"id": self.s.add_user("Кладовщик", False), "manager": 0}
-        self.boss = {"id": self.s.add_user("Старший", True), "manager": 1}
+        self.worker = {"id": self.s.add_user("sklad", "Кладовщик", "warehouse")[0], "role": "warehouse"}
+        self.boss = {"id": self.s.add_user("boss", "Старший", "senior")[0], "role": "senior"}
         self.s.sync_deals([shipment()])
         self.n = 0
 
@@ -115,11 +117,56 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(ClaimError):
             self.s.add_photo(1, b"\x00\x00\x00\x18ftypheic")
 
+    def test_accounts(self):
+        with self.assertRaisesRegex(ClaimError, "уже есть"):
+            self.s.add_user(" SKLAD ", "Другой", "shop")
+        for login, name, role in (("a b", "Х", "shop"), ("ok", " ", "shop"), ("ok", "Х", "root")):
+            with self.assertRaises(ClaimError):
+                self.s.add_user(login, name, role)
+        uid, password = self.s.add_user("Илья", "Илья", "admin")
+        self.assertNotIn(password, str(self.s._all("SELECT * FROM users WHERE id=?", uid)[0]["password"]))
+        self.assertNotIn("password", self.s.users()[0])
+        self.assertIsNone(self.s.login("илья", password + "x"))
+        phone, desk = self.s.login("ИЛЬЯ ", password), self.s.login("илья", password)
+        self.assertEqual(self.s.user_by_session(phone)["role"], "admin")
+        self.s.set_role(uid, "shop")
+        self.assertEqual(self.s.user_by_session(phone)["role"], "shop")
+        with self.assertRaises(ClaimError):
+            self.s.change_password(uid, "не тот", "новый-пароль")
+        with self.assertRaises(ClaimError):
+            self.s.change_password(uid, password, "коротк")
+        fresh = self.s.change_password(uid, password, "новый-пароль")
+        self.assertIsNone(self.s.user_by_session(desk))
+        self.assertIsNotNone(self.s.user_by_session(fresh))
+        self.s.set_active(uid, False)
+        self.assertIsNone(self.s.user_by_session(fresh))
+        self.assertIsNone(self.s.login("илья", "новый-пароль"))
+        self.s.set_active(uid, True)
+        self.assertIsNotNone(self.s.login("илья", self.s.reset_password(uid)))
+        self.assertIsNone(self.s.login("", ""))
+
+    def test_old_database_is_migrated(self):
+        with tempfile.TemporaryDirectory() as t:
+            db = sqlite3.connect(Path(t) / "claims.db")
+            db.executescript(
+                "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, manager INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);"
+                "CREATE TABLE tokens(hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT NOT NULL, created TEXT NOT NULL);"
+                "INSERT INTO users(name,manager) VALUES('А',1),('Б',0); INSERT INTO tokens VALUES('x',1,'invite','');"
+            )
+            db.close()
+            for _ in range(2):
+                s = Store(Path(t))
+                self.assertEqual([r["role"] for r in s._all("SELECT role FROM users ORDER BY id")], ["admin", "warehouse"])
+                self.assertEqual(s._all("SELECT * FROM tokens"), [])
+                s.close()
+
     def test_merge_empty(self):
         self.assertEqual(merge_entries([])["qty"], {})
 
 
 class ServerTests(unittest.TestCase):
+    n = 0
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
@@ -152,15 +199,51 @@ class ServerTests(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read(), e.headers
 
-    def login(self, manager=True):
-        store = self.app.state.store
-        link = "/i/" + store.new_invite(store.add_user("А", manager))
-        self.assertEqual(self.call(link)[0], 200)  # предпросмотр в Telegram приглашение не тратит
-        code, _, headers = self.call(link, b"")
+    def sign_in(self, login, password):
+        return self.call("/login", urllib.parse.urlencode({"login": login, "password": password}).encode())
+
+    def login(self, role="senior"):
+        type(self).n += 1
+        login = f"user{self.n}"
+        _, password = self.app.state.store.add_user(login, "А", role)
+        code, _, headers = self.sign_in(login, password)
         self.assertEqual(code, 303)
-        self.assertEqual(self.call(link, b"")[0], 410)
         self.assertIn("HttpOnly", headers["Set-Cookie"])
         return headers["Set-Cookie"].split(";")[0]
+
+    def test_password_guessing_is_limited(self):
+        _, password = self.app.state.store.add_user("victim", "В", "shop")
+        for _ in range(10):
+            self.assertEqual(self.sign_in("Victim", "bad")[0], 401)
+        self.assertEqual(self.sign_in("victim", password)[0], 429)
+        self.login()  # остальные входят как обычно
+
+    def test_program_manages_accounts(self):
+        auth = f"Bearer {TOKEN}"
+        self.assertEqual(self.call("/api/sync/users")[0], 401)
+        self.assertEqual(self.call("/api/sync/users", {"login": "x1", "name": "Х", "role": "admin"}, self.login("admin"))[0], 401)
+        made = json.loads(self.call("/api/sync/users", {"login": "store1", "name": "Магазин 1", "role": "shop"}, auth=auth)[1])
+        path = f"/api/sync/users/{made['id']}"
+        cookie = self.sign_in("store1", made["password"])[2]["Set-Cookie"].split(";")[0]
+        self.assertFalse(json.loads(self.call("/api/state", cookie=cookie)[1])["me"]["send"])
+        self.call(path, {"role": "senior"}, auth=auth)
+        self.assertTrue(json.loads(self.call("/api/state", cookie=cookie)[1])["me"]["send"])
+        self.assertEqual(self.call(path, {"active": False}, auth=auth)[0], 200)
+        self.assertEqual(self.call("/api/state", cookie=cookie)[0], 401)
+        self.assertEqual(self.call(path, {}, auth=auth)[0], 422)
+        self.assertEqual(self.call("/api/sync/users/999", {"reset": True}, auth=auth)[0], 422)
+
+    def test_shop_sees_no_prices_and_cannot_send(self):
+        self.call("/api/sync/deals", {"shipments": [shipment()]}, auth=f"Bearer {TOKEN}")
+        shop = self.login("shop")
+        self.assertNotIn(b"price", self.call("/api/shipments/7", cookie=shop)[1])
+        self.assertIn(b"price", self.call("/api/shipments/7", cookie=self.login("senior"))[1])
+        self.assertEqual(self.call("/api/shipments/7/send", b"", shop)[0], 422)
+
+    def test_logout(self):
+        cookie = self.login()
+        self.assertEqual(self.call("/api/logout", {}, cookie)[0], 200)
+        self.assertEqual(self.call("/", cookie=cookie)[0], 401)
 
     def test_closed_without_login(self):
         self.assertEqual(self.call("/")[0], 401)

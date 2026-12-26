@@ -163,6 +163,23 @@ def status(env: EnvSettings) -> dict:
     return {"enabled": cfg.enabled, "live": cfg.live, "url": env.claims_site_url, **_status}
 
 
+async def site_users(env: EnvSettings, path: str = "", body: dict | None = None) -> tuple[int, dict]:
+    """Сотрудники сайта для вкладки программы: (код, ответ сайта)."""
+    if not env.claims_site_url or not env.claims_sync_token:
+        return 503, {"error": "В .env не заданы CLAIMS_SITE_URL и CLAIMS_SYNC_TOKEN"}
+    try:
+        site = Site(env.claims_site_url, env.claims_sync_token)
+        path = "/api/sync/users" + path
+        return 200, await (site.get(path) if body is None else site.post(path, body))
+    except urllib.error.HTTPError as e:
+        if e.code == 422:
+            return 422, json.loads(e.read())
+        reason = "ключ в .env не подходит" if e.code == 401 else f"сайт ответил {e.code}"
+        return 502, {"error": f"Не получилось: {reason}"}
+    except (OSError, ValueError) as e:
+        return 502, {"error": f"Нет связи с сайтом: {e}"}
+
+
 async def start_worker() -> None:
     env = EnvSettings()
     cfg = env.yaml_config().claims

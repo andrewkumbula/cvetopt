@@ -6,22 +6,28 @@
 :focus-visible{outline:3px solid #7fb394;outline-offset:2px}
 h1{font-size:1.9rem;line-height:1.1;letter-spacing:-.02em;margin:.15rem 0 1rem}.top{color:var(--dark);font-weight:600;margin:0}.muted{color:var(--soft);font-size:.92rem}
 .tile{display:block;padding:.95rem 1rem;margin-bottom:.6rem;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:inherit;text-decoration:none}.tile b{display:block;font-size:1.08rem}.tile span{color:var(--soft);font-size:.92rem}
+details{margin-top:2rem}summary{cursor:pointer;padding:.5rem 0}label{display:block;font-weight:600;margin:.8rem 0 .3rem}input,form button{font:inherit;width:100%;padding:.75rem;border:1px solid var(--line);border-radius:8px;background:#fff}form button{margin-top:1rem;font-weight:600}.link{font:inherit;border:0;background:none;padding:.5rem 0;color:var(--soft);text-decoration:underline;text-underline-offset:3px}.good{background:#e3eee6;color:var(--dark)}
 .note{border-radius:8px;padding:.65rem .8rem;margin:.75rem 0}.warn{background:var(--nbg);color:var(--nink)}.bad{background:var(--ebg);color:var(--err)}
 </style></head><body><main>
 <p class="top" id="name">&nbsp;</p><h1>ЦветОпт</h1><div id="note" role="status"></div>
 <a class="tile" href="/brak"><b>Брак</b><span id="brak">Отметить брак и отправить рекламацию</span></a>
 <p class="muted" id="seen"></p>
+<details><summary>Сменить пароль</summary><form id="pw"><label for="o">Текущий пароль</label><input id="o" type="password" autocomplete="current-password" required><label for="n">Новый пароль, от 8 символов</label><input id="n" type="password" autocomplete="new-password" minlength="8" required><button>Сменить</button></form></details>
+<button class="link" id="out">Выйти</button>
 </main><script>
 const el=i=>document.getElementById(i),dm=d=>d.split('-').reverse().slice(0,2).join('.');
 const when=s=>new Date(s).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
 function note(cls,text){const n=el('note');n.className=text?'note '+cls:'';n.textContent=text}
 async function load(){let r;try{r=await fetch('/api/state')}catch{return note('bad','Нет связи. Проверьте интернет.')}
  if(r.status===401)return location.reload();if(!r.ok)return note('bad','Ошибка '+r.status);
- const s=await r.json();el('name').textContent=s.me.name;
+ const s=await r.json();el('name').textContent=`${s.me.name}, ${s.me.role.toLowerCase()}`;
  const next=s.shipments.filter(x=>!x.expired).sort((a,b)=>a.deadline<b.deadline?-1:1)[0];
  el('brak').textContent=next?`Вылет ${dm(next.air_date)}: рекламации до ${dm(next.deadline)}`:'Отметить брак и отправить рекламацию';
  const old=s.program_seen&&Date.now()-new Date(s.program_seen)>36e5;
  note('warn',!s.program_seen?'Программа ещё не подключалась к сайту.':old?`Программа на сервере не выходит на связь с ${when(s.program_seen)}.`:'');
  el('seen').textContent=s.program_seen&&!old?`Программа на связи, ${when(s.program_seen)}`:''}
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+el('out').onclick=async()=>{try{await post('/api/logout')}finally{location.reload()}};
+el('pw').onsubmit=async e=>{e.preventDefault();try{const r=await post('/api/password',{old:el('o').value,new:el('n').value}),j=await r.json();note(r.ok?'good':'bad',r.ok?'Пароль изменён. На других устройствах нужно войти заново.':j.error||'Не удалось сменить пароль');if(r.ok){e.target.reset();e.target.parentElement.open=false}}catch{note('bad','Нет связи. Проверьте интернет.')}scrollTo(0,0)};
 load();setInterval(()=>document.hidden||load(),30000);
 </script></body></html>

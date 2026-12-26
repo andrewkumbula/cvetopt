@@ -329,6 +329,7 @@
     <nav class="tabs" role="tablist" aria-label="Разделы">
       <button id="tab-run" class="tab-btn active" type="button" data-tab-target="panel-run">Запуск</button>
       <button id="tab-history" class="tab-btn" type="button" data-tab-target="panel-history">Журнал</button>
+      {% if claims_enabled|default(false) %}<button id="tab-users" class="tab-btn" type="button" data-tab-target="panel-users">Сотрудники</button>{% endif %}
       <button id="tab-settings" class="tab-btn" type="button" data-tab-target="panel-settings">Настройки</button>
       <button id="tab-help" class="tab-btn" type="button" data-tab-target="panel-help">Инструкция</button>
     </nav>
@@ -583,6 +584,87 @@
       <ol class="run-list" id="day-list"></ol>
     </section>
   </section>
+
+  {% if claims_enabled|default(false) %}
+  <section id="panel-users" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-users">
+    <h2>Сотрудники сайта</h2>
+    <p class="muted">Учётки для входа на сайт с телефона и компьютера. «Кладовщик» и «Магазин» отмечают брак. «Старший» и «Администратор» ещё видят суммы, удаляют чужие записи и отправляют рекламации.</p>
+    <form id="su-form" class="st-row">
+      <input id="su-name" class="su-in" placeholder="Имя" aria-label="Имя" maxlength="60" required>
+      <input id="su-login" class="su-in" placeholder="Логин" aria-label="Логин" maxlength="32" autocomplete="off" required>
+      <select id="su-role" class="su-in" aria-label="Роль"></select>
+      <button type="submit" class="btn primary">Создать учётку</button>
+    </form>
+    <p id="su-msg" role="status" hidden></p>
+    <div style="overflow-x:auto;margin-top:1rem"><table class="st-table" id="su-table" hidden>
+      <thead><tr><th>Имя</th><th>Логин</th><th>Роль</th><th>Последний вход</th><th></th></tr></thead><tbody></tbody>
+    </table></div>
+    <style>.su-in{padding:0.45rem 0.6rem;border:1px solid var(--line);border-radius:8px;background:var(--surface)}#su-msg{white-space:pre-line;padding:0.65rem 0.8rem;border-radius:8px;background:#f6fbf7;border:1px solid #bfdcc8;user-select:text}#su-msg.bad{background:#fffafa;border-color:#e8c4c4}.su-off td{color:var(--ink-soft)}#su-table td{vertical-align:middle}#su-table .btn{font-size:0.88rem;padding:0.3rem 0.65rem;margin-right:0.35rem}</style>
+    <script>
+      (() => {
+        const $ = id => document.getElementById(id);
+        let site = "";
+        async function call(path, body) {
+          const r = await fetch("/api/site-users" + path, body && {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw Error(j.error || "Ошибка " + r.status);
+          return j;
+        }
+        function say(text, bad) { const m = $("su-msg"); m.textContent = text; m.className = bad ? "bad" : ""; m.hidden = !text; }
+        const access = (login, password) => `Сайт: ${site}\nЛогин: ${login}\nПароль: ${password}\nПароль показан один раз, передать сотруднику лично.`;
+        function options(sel, roles, value) {
+          sel.replaceChildren(...Object.entries(roles).map(([k, v]) => new Option(v, k, false, k === value)));
+        }
+        function button(text, run) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "btn secondary"; b.textContent = text;
+          b.onclick = async () => { b.disabled = true; try { await run(); } catch (e) { say(e.message, true); } b.disabled = false; };
+          return b;
+        }
+        async function load() {
+          const j = await call("");
+          if (!$("su-role").options.length) options($("su-role"), j.roles, "warehouse");
+          $("su-table").hidden = !j.users.length;
+          $("su-table").tBodies[0].replaceChildren(...j.users.map(u => {
+            const tr = document.createElement("tr"), cells = [u.name, u.login].map(t => { const td = document.createElement("td"); td.textContent = t; return td; });
+            tr.className = u.active ? "" : "su-off";
+            const role = document.createElement("select"), roleTd = document.createElement("td"), seen = document.createElement("td"), act = document.createElement("td");
+            role.className = "su-in"; role.disabled = !u.active; role.setAttribute("aria-label", "Роль: " + u.name);
+            options(role, j.roles, u.role);
+            role.onchange = async () => {
+              try { await call("/" + u.id, { role: role.value }); say(`${u.name}: роль изменена`); } catch (e) { role.value = u.role; say(e.message, true); }
+            };
+            roleTd.append(role);
+            seen.textContent = u.last_login ? new Date(u.last_login).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : "не входил";
+            if (u.active) act.append(button("Новый пароль", async () => {
+              if (!confirm(`Сбросить пароль: ${u.name}? На всех устройствах придётся войти заново.`)) return;
+              const r = await call("/" + u.id, { reset: true }); say(access(u.login, r.password));
+            }));
+            act.append(button(u.active ? "Отключить" : "Включить", async () => {
+              if (u.active && !confirm(`Отключить: ${u.name}? Вход на сайт закроется сразу.`)) return;
+              await call("/" + u.id, { active: !u.active }); say(""); await load();
+            }));
+            tr.append(...cells, roleTd, seen, act);
+            return tr;
+          }));
+        }
+        $("su-form").onsubmit = async e => {
+          e.preventDefault();
+          const login = $("su-login").value.trim().toLowerCase();
+          try {
+            const r = await call("", { login, name: $("su-name").value, role: $("su-role").value });
+            say(access(login, r.password)); $("su-name").value = $("su-login").value = ""; $("su-role").value = "warehouse"; await load();
+          } catch (err) { say(err.message, true); }
+        };
+        $("tab-users").addEventListener("click", async () => {
+          say("");
+          try { site = (await (await fetch("/api/claims")).json()).url; await load(); } catch (e) { say(e.message, true); }
+        });
+      })();
+    </script>
+  </section>
+  {% endif %}
 
   <section id="panel-settings" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-settings">
     <div class="settings-grid">

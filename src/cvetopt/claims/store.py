@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -36,8 +37,9 @@ LOCKED = ("queued", "sending", "sent")
 RESULT_STATES = ("sending", "sent", "error", "dry")
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, manager INTEGER NOT NULL DEFAULT 0,
-  active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+  login TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'warehouse', password TEXT NOT NULL DEFAULT '',
+  last_login TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT NOT NULL, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS shipments(order_id INTEGER PRIMARY KEY, name TEXT NOT NULL, air_date TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deals(deal_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, plant TEXT NOT NULL, type TEXT NOT NULL,
@@ -51,6 +53,39 @@ CREATE TABLE IF NOT EXISTS claims(deal_id INTEGER PRIMARY KEY, state TEXT NOT NU
   sent_by INTEGER, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+
+
+# Роль → подпись и права. Права: claims — отмечать брак, send — отправлять рекламации, видеть суммы и
+# удалять чужие записи. Разделы для администратора (суммы, выписки) добавятся сюда же.
+ROLES: dict[str, tuple[str, frozenset[str]]] = {
+    "warehouse": ("Кладовщик", frozenset({"claims"})),
+    "shop": ("Магазин", frozenset({"claims"})),
+    "senior": ("Старший", frozenset({"claims", "send"})),
+    "admin": ("Администратор", frozenset({"claims", "send"})),
+}
+_PASSWORD_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"  # без похожих l/1, o/0, i
+MIN_PASSWORD = 8
+
+
+def rights(role: str) -> frozenset[str]:
+    return ROLES[role][1] if role in ROLES else frozenset()
+
+
+def _hash_password(password: str, salt: bytes) -> str:
+    return salt.hex() + ":" + hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1).hex()
+
+
+def _password_ok(password: str, stored: str) -> bool:
+    # Пустой хеш проверяем так же долго: по времени ответа не узнать, есть ли такой логин.
+    salt = bytes.fromhex(stored.split(":")[0]) if stored else b"0" * 16
+    return hmac.compare_digest(_hash_password(password, salt).encode(), stored.encode())
+
+
+def _clean_login(login: str) -> str:
+    login = login.strip().casefold()
+    if not re.fullmatch(r"[\w.-]{2,32}", login):
+        raise ClaimError("Логин: от 2 до 32 букв или цифр, без пробелов")
+    return login
 
 
 class ClaimError(Exception):
@@ -90,6 +125,17 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """База до учёток: входили по приглашениям, вместо роли был признак manager."""
+        with self._tx() as db:
+            if "login" not in {r["name"] for r in db.execute("PRAGMA table_info(users)")}:
+                for col, default in (("login", ""), ("role", "warehouse"), ("password", ""), ("last_login", "")):
+                    db.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT NOT NULL DEFAULT '{default}'")
+                db.execute("UPDATE users SET role='admin' WHERE manager=1")
+                db.execute("DELETE FROM tokens")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_login ON users(login) WHERE login<>''")
 
     def close(self) -> None:
         self._db.close()
@@ -114,44 +160,82 @@ class Store:
         return rows[0] if rows else None
 
     # --- люди ---
-    def add_user(self, name: str, manager: bool) -> int:
-        with self._tx() as db:
-            return int(db.execute("INSERT INTO users(name,manager) VALUES(?,?)", (name, int(manager))).lastrowid)
+    def add_user(self, login: str, name: str, role: str) -> tuple[int, str]:
+        """(id, пароль). Пароль виден один раз — в базе только хеш."""
+        login, name = _clean_login(login), name.strip()[:60]
+        if not name:
+            raise ClaimError("Укажите имя")
+        if role not in ROLES:
+            raise ClaimError("Выберите роль")
+        password = self._new_password()
+        try:
+            with self._tx() as db:
+                user_id = db.execute(
+                    "INSERT INTO users(login,name,role,password) VALUES(?,?,?,?)",
+                    (login, name, role, _hash_password(password, secrets.token_bytes(16))),
+                ).lastrowid
+        except sqlite3.IntegrityError as e:
+            raise ClaimError("Такой логин уже есть") from e
+        return int(user_id), password
+
+    @staticmethod
+    def _new_password() -> str:
+        return "".join(secrets.choice(_PASSWORD_CHARS) for _ in range(8))
 
     def users(self) -> list[dict]:
-        return [dict(r) for r in self._all("SELECT * FROM users ORDER BY id")]
+        return [dict(r) for r in self._all("SELECT id,login,name,role,active,last_login FROM users WHERE login<>'' ORDER BY active DESC, name")]
 
-    def disable_user(self, user_id: int) -> None:
+    def _update_user(self, user_id: int, column: str, value: object, *, logout: bool) -> None:
         with self._tx() as db:
-            db.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
-            db.execute("DELETE FROM tokens WHERE user_id=?", (user_id,))
+            if not db.execute(f"UPDATE users SET {column}=? WHERE id=? AND login<>''", (value, user_id)).rowcount:
+                raise ClaimError("Нет такого сотрудника")
+            if logout:
+                db.execute("DELETE FROM tokens WHERE user_id=?", (user_id,))
 
-    def _new_token(self, db: sqlite3.Connection, user_id: int, kind: str) -> str:
+    def set_role(self, user_id: int, role: str) -> None:
+        if role not in ROLES:
+            raise ClaimError("Выберите роль")
+        self._update_user(user_id, "role", role, logout=False)
+
+    def set_active(self, user_id: int, active: bool) -> None:
+        self._update_user(user_id, "active", int(active), logout=True)
+
+    def reset_password(self, user_id: int) -> str:
+        password = self._new_password()
+        self._update_user(user_id, "password", _hash_password(password, secrets.token_bytes(16)), logout=True)
+        return password
+
+    def login(self, login: str, password: str) -> str | None:
+        row = self._one("SELECT id, password FROM users WHERE login=? AND login<>'' AND active=1", login.strip().casefold())
+        if not _password_ok(password, row["password"] if row else "") or row is None:
+            return None
+        with self._tx() as db:
+            db.execute("UPDATE users SET last_login=? WHERE id=?", (_now(), row["id"]))
+            return self._new_session(db, row["id"])
+
+    def change_password(self, user_id: int, old: str, new: str) -> str:
+        """Новый вход для этого устройства; остальные устройства выходят."""
+        row = self._one("SELECT password FROM users WHERE id=?", user_id)
+        if row is None or not _password_ok(old, row["password"]):
+            raise ClaimError("Текущий пароль неверный")
+        if not MIN_PASSWORD <= len(new) <= 200:
+            raise ClaimError(f"Новый пароль — не короче {MIN_PASSWORD} символов")
+        self._update_user(user_id, "password", _hash_password(new, secrets.token_bytes(16)), logout=True)
+        with self._tx() as db:
+            return self._new_session(db, user_id)
+
+    def _new_session(self, db: sqlite3.Connection, user_id: int) -> str:
         token = secrets.token_urlsafe(32)
-        db.execute("INSERT INTO tokens VALUES(?,?,?,?)", (_hash(token), user_id, kind, _now()))
+        db.execute("INSERT INTO tokens VALUES(?,?,'session',?)", (_hash(token), user_id, _now()))
         return token
 
-    def new_invite(self, user_id: int) -> str:
+    def logout(self, token: str) -> None:
         with self._tx() as db:
-            if not db.execute("SELECT 1 FROM users WHERE id=? AND active=1", (user_id,)).fetchone():
-                raise ClaimError("Нет такого сотрудника")
-            return self._new_token(db, user_id, "invite")
-
-    def accept_invite(self, token: str) -> str | None:
-        """Приглашение одноразовое: меняется на постоянный вход этого телефона."""
-        with self._tx() as db:
-            row = db.execute(
-                "SELECT t.user_id FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=? AND t.kind='invite' AND u.active=1",
-                (_hash(token),),
-            ).fetchone()
-            if row is None:
-                return None
             db.execute("DELETE FROM tokens WHERE hash=?", (_hash(token),))
-            return self._new_token(db, row["user_id"], "session")
 
     def user_by_session(self, token: str) -> dict | None:
         row = self._one(
-            "SELECT u.* FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=? AND t.kind='session' AND u.active=1",
+            "SELECT u.id, u.login, u.name, u.role FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=? AND t.kind='session' AND u.active=1",
             _hash(token),
         )
         return dict(row) if row else None
@@ -276,7 +360,7 @@ class Store:
             row = db.execute("SELECT * FROM entries WHERE id=?", (entry_id,)).fetchone()
             if row is None:
                 return
-            if row["user_id"] != user["id"] and not user["manager"]:
+            if row["user_id"] != user["id"] and "send" not in rights(user["role"]):
                 raise ClaimError("Удалить может тот, кто добавил, или старший")
             self._check_open(db, row["deal_id"])
             files = [self.photos_dir / f"{p['id']}.{p['ext']}" for p in db.execute("SELECT * FROM photos WHERE entry_id=?", (entry_id,))]
@@ -329,7 +413,7 @@ class Store:
 
     # --- отправка ---
     def queue_shipment(self, user: dict, order_id: int) -> int:
-        if not user["manager"]:
+        if "send" not in rights(user["role"]):
             raise ClaimError("Отправляет старший")
         with self._tx() as db:
             head = db.execute("SELECT air_date FROM shipments WHERE order_id=?", (order_id,)).fetchone()

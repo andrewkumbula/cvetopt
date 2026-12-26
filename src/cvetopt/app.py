@@ -157,6 +157,23 @@ async def api_claims() -> JSONResponse:
     return JSONResponse(claims_worker.status(EnvSettings()))
 
 
+@app.get("/api/site-users")
+async def api_site_users() -> JSONResponse:
+    code, data = await claims_worker.site_users(EnvSettings())
+    return JSONResponse(data, status_code=code)
+
+
+@app.post("/api/site-users")
+@app.post("/api/site-users/{user_id}")
+async def api_site_users_change(request: Request, user_id: int | None = None) -> JSONResponse:
+    # Только JSON: чужая страница в браузере такой запрос без разрешения не отправит.
+    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+        return JSONResponse({"error": "Нужен JSON"}, status_code=415)
+    path = "" if user_id is None else f"/{user_id}"
+    code, data = await claims_worker.site_users(EnvSettings(), path, await request.json())
+    return JSONResponse(data, status_code=code)
+
+
 @app.get("/api/today")
 async def api_today() -> JSONResponse:
     """Сегодняшние прогоны по кнопкам и отметки шагов — для вкладки «Запуск».

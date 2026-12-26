@@ -3,22 +3,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+import time
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from cvetopt.claims.store import MAX_PHOTO_BYTES, REASONS, ClaimError, Store
+from cvetopt.claims.store import MAX_PHOTO_BYTES, REASONS, ROLES, ClaimError, Store, rights
 
 COOKIE = "claims_session"
 _HOME = Path(__file__).with_name("home.html")
 _PAGE = Path(__file__).with_name("page.html")
-_INVITE = """<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ЦветОпт — вход</title><body style="font-family:system-ui;max-width:24rem;margin:3rem auto;padding:0 1.25rem;background:#f7f8f6;color:#18211c">
-<h1>{title}</h1><p>{text}</p>{form}</body></html>"""
+_LOGIN = """<!DOCTYPE html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ЦветОпт — вход</title><style>body{{font-family:Onest,"Segoe UI",system-ui,sans-serif;max-width:24rem;margin:3rem auto;padding:0 1.25rem;background:#f7f8f6;color:#18211c}}
+label{{display:block;font-weight:600;margin:1rem 0 .35rem}}input,button{{font:inherit;width:100%;box-sizing:border-box;padding:.8rem;border-radius:8px;border:1px solid #d9ded9;background:#fff}}
+button{{margin-top:1.4rem;border:0;background:#2c6e49;color:#fff;font-weight:600}}:focus-visible{{outline:3px solid #7fb394;outline-offset:2px}}.bad{{background:#fdecea;color:#b42318;border-radius:8px;padding:.65rem .8rem}}</style>
+<h1>ЦветОпт</h1>{error}<form method="post" action="/login"><label for="l">Логин</label><input id="l" name="login" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+<label for="p">Пароль</label><input id="p" name="password" type="password" autocomplete="current-password" required><button>Войти</button></form></html>"""
+# Подбор пароля: не больше стольких неудач за окно.
+_FAIL_WINDOW = 15 * 60
+_FAILS_PER_LOGIN = 10
+_FAILS_PER_IP = 50
 
 
 def create_app(data_dir: Path, sync_token: str, *, secure_cookie: bool = True) -> FastAPI:
@@ -61,28 +71,61 @@ def create_app(data_dir: Path, sync_token: str, *, secure_cookie: bool = True) -
         return bytes(data)
 
     # --- вход ---
-    @app.get("/i/{token}")
-    async def invite(token: str) -> HTMLResponse:
-        # Telegram открывает ссылку ради предпросмотра — приглашение тратит только кнопка.
-        return HTMLResponse(
-            _INVITE.format(
-                title="ЦветОпт",
-                text="Вход запомнится на этом телефоне.",
-                form='<form method="post"><button style="font:inherit;font-weight:600;padding:.9rem;width:100%;border:0;'
-                'border-radius:8px;background:#2c6e49;color:#fff">Войти</button></form>',
-            )
-        )
+    fails: dict[str, list[float]] = {}
+    checking = asyncio.Lock()  # scrypt берёт 16 МБ: проверяем пароли по одному
 
-    @app.post("/i/{token}")
-    async def accept(token: str) -> Response:
-        session = store.accept_invite(token)
-        if session is None:
-            return HTMLResponse(
-                _INVITE.format(title="Ссылка уже использована", text="Попросите новую ссылку у старшего.", form=""), 410
-            )
-        response = RedirectResponse("/", 303)
+    def login_page(error: str, code: int) -> HTMLResponse:
+        return HTMLResponse(_LOGIN.format(error=f'<p class="bad" role="alert">{error}</p>' if error else ""), code)
+
+    def blocked(keys: dict[str, int]) -> bool:
+        since = time.monotonic() - _FAIL_WINDOW
+        for key in [k for k, times in fails.items() if times[-1] < since]:
+            del fails[key]
+        return any(len([t for t in fails.get(k, []) if t >= since]) >= limit for k, limit in keys.items())
+
+    def set_session(response: Response, session: str) -> Response:
         response.set_cookie(COOKIE, session, max_age=400 * 86400, httponly=True, secure=secure_cookie, samesite="lax")
         return response
+
+    @app.post("/login")
+    async def login(request: Request) -> Response:
+        form = parse_qs((await body_limited(request, 4096)).decode("utf-8", "replace"), keep_blank_values=True)
+        name, password = form.get("login", [""])[0][:64], form.get("password", [""])[0]
+        ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+        keys = {"l:" + name.strip().casefold(): _FAILS_PER_LOGIN, "i:" + ip: _FAILS_PER_IP}
+        async with checking:
+            if blocked(keys):
+                return login_page("Слишком много попыток. Повторить можно через 15 минут.", 429)
+            session = await run_in_threadpool(store.login, name, password)
+            if session is None:
+                for key in keys:
+                    fails.setdefault(key, []).append(time.monotonic())
+                return login_page("Неверный логин или пароль.", 401)
+        fails.pop("l:" + name.strip().casefold(), None)
+        return set_session(RedirectResponse("/", 303), session)
+
+    @app.post("/api/logout")
+    async def logout(request: Request) -> Response:
+        store.logout(request.cookies.get(COOKIE, ""))
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(COOKIE)
+        return response
+
+    @app.post("/api/password")
+    async def password(request: Request) -> Response:
+        me, data = user(request), await _json(request)
+        key = {f"p:{me['id']}": _FAILS_PER_LOGIN}
+        async with checking:
+            if blocked(key):
+                raise ClaimError("Слишком много попыток. Повторить можно через 15 минут.")
+            try:
+                session = await run_in_threadpool(
+                    store.change_password, me["id"], str(data.get("old") or ""), str(data.get("new") or "")
+                )
+            except ClaimError:
+                fails.setdefault(next(iter(key)), []).append(time.monotonic())
+                raise
+        return set_session(JSONResponse({"ok": True}), session)
 
     # --- страница и её данные ---
     @app.get("/")
@@ -95,16 +138,15 @@ def create_app(data_dir: Path, sync_token: str, *, secure_cookie: bool = True) -
 
     def _page(request: Request, path: Path) -> HTMLResponse:
         if store.user_by_session(request.cookies.get(COOKIE, "")) is None:
-            return HTMLResponse(
-                _INVITE.format(title="ЦветОпт", text="Вход — по ссылке-приглашению.", form=""), 401
-            )
+            return login_page("", 401)
         return HTMLResponse(path.read_text(encoding="utf-8"))
 
     @app.get("/api/state")
     async def state(request: Request) -> dict:
         me = user(request)
         return {
-            "me": {"id": me["id"], "name": me["name"], "manager": bool(me["manager"])},
+            "me": {"id": me["id"], "name": me["name"], "role": ROLES[me["role"]][0],
+                   "send": "send" in rights(me["role"])},
             "reasons": REASONS,
             "shipments": store.shipments(),
             "program_seen": store.meta("program_seen"),
@@ -114,10 +156,14 @@ def create_app(data_dir: Path, sync_token: str, *, secure_cookie: bool = True) -
 
     @app.get("/api/shipments/{order_id}")
     async def shipment(request: Request, order_id: int) -> dict:
-        user(request)
+        me = user(request)
         found = store.shipment(order_id)
         if found is None:
             raise HTTPException(404, "Нет такой поставки")
+        if "send" not in rights(me["role"]):
+            for deal in found["deals"]:
+                for item in deal["items"]:
+                    del item["price"]
         return found
 
     @app.post("/api/photos")
@@ -194,5 +240,34 @@ def create_app(data_dir: Path, sync_token: str, *, secure_cookie: bool = True) -
     async def sync_photo(request: Request, photo_id: str) -> FileResponse:
         program(request)
         return _photo(photo_id, "no-store")
+
+    # --- сотрудники: заводит и меняет только основная программа ---
+    @app.get("/api/sync/users")
+    async def sync_users(request: Request) -> dict:
+        program(request)
+        return {"roles": {k: v[0] for k, v in ROLES.items()}, "users": store.users()}
+
+    @app.post("/api/sync/users")
+    async def sync_add_user(request: Request) -> dict:
+        program(request)
+        d = await _json(request)
+        user_id, new_password = await run_in_threadpool(
+            store.add_user, str(d.get("login") or ""), str(d.get("name") or ""), str(d.get("role") or "")
+        )
+        return {"id": user_id, "password": new_password}
+
+    @app.post("/api/sync/users/{user_id}")
+    async def sync_change_user(request: Request, user_id: int) -> dict:
+        program(request)
+        d = await _json(request)
+        if "role" in d:
+            store.set_role(user_id, str(d["role"]))
+        elif "active" in d:
+            store.set_active(user_id, d["active"] is True)
+        elif d.get("reset") is True:
+            return {"password": await run_in_threadpool(store.reset_password, user_id)}
+        else:
+            raise ClaimError("Нечего менять")
+        return {"ok": True}
 
     return app
