@@ -96,7 +96,7 @@ def create_app(data_dir: Path, sync_token: str, *, secure_cookie: bool = True) -
     def _page(request: Request, path: Path) -> HTMLResponse:
         if store.user_by_session(request.cookies.get(COOKIE, "")) is None:
             return HTMLResponse(
-                _INVITE.format(title="ЦветОпт", text="Откройте ссылку-приглашение, которую вам прислали.", form=""), 401
+                _INVITE.format(title="ЦветОпт", text="Вход — по ссылке-приглашению.", form=""), 401
             )
         return HTMLResponse(path.read_text(encoding="utf-8"))
 
