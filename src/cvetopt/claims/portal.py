@@ -99,6 +99,16 @@ async def claim_form(page: Page, base: str, deal_id: int) -> dict:
     return (await _get_json(page, base, f"/api/reclamations/create/deal_id/{deal_id}"))["item"]
 
 
+async def plant_names(page: Page, base: str, log: LogFn) -> dict[str, str]:
+    """Номер плантации → полное название. Без справочника работаем дальше: на сайте останутся коды."""
+    try:
+        names = (await _get_json(page, base, "/api/handbook?language=ru&sections%5B%5D=trademark"))["trademark"]
+        return {str(k): _plain(v) for k, v in names.items()}
+    except Exception as e:
+        await log(f"Рекламации: названия плантаций не получены — {e}")
+        return {}
+
+
 async def fetch_shipments(
     page: Page, base: str, today: date, *, days: int, cache: dict[str, dict], log: LogFn
 ) -> list[dict]:
@@ -120,6 +130,7 @@ async def fetch_shipments(
         [("sort", "created_at"), ("direct", "desc"), ("purpose", "0"), ("show[]", "all"),
          ("startDate", f"{start:%d.%m.%Y}"), ("endDate", f"{today:%d.%m.%Y}")],
     )
+    names = await plant_names(page, base, log)
     out = []
     for order in orders:
         try:
@@ -149,7 +160,8 @@ async def fetch_shipments(
                     await log(f"Рекламации: сделка {deal_id} пропущена — {e}")
                     continue
                 cache[key] = info
-            deals.append({"deal_id": deal_id, "invoice": _plain(row.get("invoice")), **info})
+            deals.append({"deal_id": deal_id, "invoice": _plain(row.get("invoice")),
+                          "plant_name": names.get(str(row.get("farm")), ""), **info})
         out.append(
             {"order_id": order_id, "name": _plain(order.get("orderName", {}).get("text")), "air_date": air.isoformat(), "deals": deals}
         )

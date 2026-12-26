@@ -11,7 +11,6 @@ details{margin-top:2rem}summary{cursor:pointer;padding:.5rem 0}label{display:blo
 </style></head><body><main>
 <p class="top" id="name">&nbsp;</p><h1>ЦветОпт</h1><div id="note" role="status"></div>
 <a class="tile" href="/brak"><b>Брак</b><span id="brak">Отметить брак и отправить рекламацию</span></a>
-<p class="muted" id="seen"></p>
 <details><summary>Сменить пароль</summary><form id="pw"><label for="o">Текущий пароль</label><input id="o" type="password" autocomplete="current-password" required><label for="n">Новый пароль, от 8 символов</label><input id="n" type="password" autocomplete="new-password" minlength="8" required><button>Сменить</button></form></details>
 <button class="link" id="out">Выйти</button>
 </main><script>
@@ -24,8 +23,7 @@ async function load(){let r;try{r=await fetch('/api/state')}catch{return note('b
  const next=s.shipments.filter(x=>!x.expired).sort((a,b)=>a.deadline<b.deadline?-1:1)[0];
  el('brak').textContent=next?`Вылет ${dm(next.air_date)}: рекламации до ${dm(next.deadline)}`:'Отметить брак и отправить рекламацию';
  const old=s.program_seen&&Date.now()-new Date(s.program_seen)>36e5;
- note('warn',!s.program_seen?'Программа ещё не подключалась к сайту.':old?`Программа на сервере не выходит на связь с ${when(s.program_seen)}.`:'');
- el('seen').textContent=s.program_seen&&!old?`Программа на связи, ${when(s.program_seen)}`:''}
+ note('warn',!s.program_seen?'Программа ещё не подключалась к сайту.':old?`Программа на сервере не выходит на связь с ${when(s.program_seen)}.`:'');}
 const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
 el('out').onclick=async()=>{try{await post('/api/logout')}finally{location.reload()}};
 el('pw').onsubmit=async e=>{e.preventDefault();try{const r=await post('/api/password',{old:el('o').value,new:el('n').value}),j=await r.json();note(r.ok?'good':'bad',r.ok?'Пароль изменён. На других устройствах нужно войти заново.':j.error||'Не удалось сменить пароль');if(r.ok){e.target.reset();e.target.parentElement.open=false}}catch{note('bad','Нет связи. Проверьте интернет.')}scrollTo(0,0)};

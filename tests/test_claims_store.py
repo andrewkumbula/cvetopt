@@ -151,6 +151,8 @@ class StoreTests(unittest.TestCase):
             db.executescript(
                 "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, manager INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);"
                 "CREATE TABLE tokens(hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT NOT NULL, created TEXT NOT NULL);"
+                "CREATE TABLE deals(deal_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, plant TEXT NOT NULL, type TEXT NOT NULL,"
+                "sort TEXT NOT NULL, invoice TEXT NOT NULL, items TEXT NOT NULL, portal_claim INTEGER NOT NULL DEFAULT 0, portal_status TEXT NOT NULL DEFAULT '');"
                 "INSERT INTO users(name,manager) VALUES('А',1),('Б',0); INSERT INTO tokens VALUES('x',1,'invite','');"
             )
             db.close()
@@ -158,7 +160,17 @@ class StoreTests(unittest.TestCase):
                 s = Store(Path(t))
                 self.assertEqual([r["role"] for r in s._all("SELECT role FROM users ORDER BY id")], ["admin", "warehouse"])
                 self.assertEqual(s._all("SELECT * FROM tokens"), [])
+                s.sync_deals([shipment()])
+                self.assertEqual(s.shipment(7)["deals"][0]["plant_name"], "")
                 s.close()
+
+    def test_plant_name_survives_sync_without_it(self):
+        named = shipment()
+        named["deals"][0]["plant_name"] = "AAA FLOWERS"
+        self.s.sync_deals([named])
+        self.s.sync_deals([shipment()])
+        deal = self.s.shipment(7)["deals"][0]
+        self.assertEqual((deal["plant"], deal["plant_name"]), ("AAA", "AAA FLOWERS"))
 
     def test_merge_empty(self):
         self.assertEqual(merge_entries([])["qty"], {})

@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, user_id INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS shipments(order_id INTEGER PRIMARY KEY, name TEXT NOT NULL, air_date TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deals(deal_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, plant TEXT NOT NULL, type TEXT NOT NULL,
   sort TEXT NOT NULL, invoice TEXT NOT NULL, items TEXT NOT NULL, portal_claim INTEGER NOT NULL DEFAULT 0,
-  portal_status TEXT NOT NULL DEFAULT '');
+  portal_status TEXT NOT NULL DEFAULT '', plant_name TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, client_id TEXT NOT NULL UNIQUE, deal_id INTEGER NOT NULL,
   qty TEXT NOT NULL, reason_id INTEGER NOT NULL, note TEXT NOT NULL, user_id INTEGER NOT NULL, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY, entry_id INTEGER, user_id INTEGER NOT NULL, ext TEXT NOT NULL,
@@ -135,6 +135,8 @@ class Store:
                     db.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT NOT NULL DEFAULT '{default}'")
                 db.execute("UPDATE users SET role='admin' WHERE manager=1")
                 db.execute("DELETE FROM tokens")
+            if "plant_name" not in {r["name"] for r in db.execute("PRAGMA table_info(deals)")}:
+                db.execute("ALTER TABLE deals ADD COLUMN plant_name TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_login ON users(login) WHERE login<>''")
 
     def close(self) -> None:
@@ -264,12 +266,14 @@ class Store:
                     ]
                     # У заявленной на сайте сделки портал отдаёт только заявленные стебли — длины не трогаем.
                     db.execute(
-                        "INSERT INTO deals VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(deal_id) DO UPDATE SET order_id=excluded.order_id, "
+                        "INSERT INTO deals VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(deal_id) DO UPDATE SET order_id=excluded.order_id, "
                         "plant=excluded.plant, type=excluded.type, sort=excluded.sort, "
                         "invoice=excluded.invoice, portal_claim=excluded.portal_claim, portal_status=excluded.portal_status, "
+                        "plant_name=CASE WHEN excluded.plant_name<>'' THEN excluded.plant_name ELSE plant_name END, "
                         "items=CASE WHEN excluded.portal_claim>0 THEN items ELSE excluded.items END",
                         (int(d["deal_id"]), int(s["order_id"]), str(d["plant"]), str(d["type"]), str(d["sort"]),
-                         str(d["invoice"]), json.dumps(items), int(d.get("portal_claim") or 0), str(d.get("portal_status") or "")),
+                         str(d["invoice"]), json.dumps(items), int(d.get("portal_claim") or 0), str(d.get("portal_status") or ""),
+                         str(d.get("plant_name") or "")),
                     )
 
     # --- записи о браке ---

@@ -5,8 +5,10 @@ import json
 import tempfile
 import threading
 import unittest
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 from playwright.async_api import async_playwright
@@ -92,6 +94,36 @@ class FakePortal:
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.base = f"http://127.0.0.1:{self.http.server_port}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+
+class FetchTests(unittest.IsolatedAsyncioTestCase):
+    async def fetch(self, handbook):
+        async def answer(page, base, path):
+            if path.startswith("/api/handbook"):
+                if handbook is None:
+                    raise PortalError("нет ответа")
+                return handbook
+            if path.startswith("/api/orders"):
+                return {"list": [{"guid": 1, "adate": "20 Dec 2026", "orderName": {"text": "SO"}}]}
+            if path.startswith("/api/requests"):
+                return {"list": [{"buyer_deal_id": 70, "status_raw": "deal", "valid_for_reclamation": True, "invoice": "1", "farm": 69}]}
+            return {"item": {"id": 0, "deal_info": "HILSEA-Роза-Mix-60", "status": "",
+                             "items": [{"type": "Роза", "sort": "Mix", "length": "60", "stems": 50, "price": "0.3"}]}}
+
+        async def log(_):
+            pass
+
+        with mock.patch.object(portal, "_get_json", answer):
+            return (await portal.fetch_shipments(None, "", date(2026, 12, 26), days=25, cache={}, log=log))[0]["deals"][0]
+
+    async def test_full_plant_name(self):
+        deal = await self.fetch({"trademark": {"69": "Esmeralda Farms"}})
+        self.assertEqual((deal["plant"], deal["plant_name"]), ("HILSEA", "Esmeralda Farms"))
+
+    async def test_no_handbook_keeps_codes(self):
+        for bad in (None, {}, {"trademark": []}):
+            deal = await self.fetch(bad)
+            self.assertEqual((deal["plant"], deal["plant_name"]), ("HILSEA", ""))
 
 
 class SubmitTests(unittest.IsolatedAsyncioTestCase):
