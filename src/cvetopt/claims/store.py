@@ -382,7 +382,7 @@ class Store:
                 "SELECT s.*, (SELECT COUNT(*) FROM deals d WHERE d.order_id=s.order_id) deals, "
                 "(SELECT COUNT(DISTINCT e.deal_id) FROM entries e JOIN deals d ON d.deal_id=e.deal_id WHERE d.order_id=s.order_id) marked "
                 "FROM shipments s WHERE s.air_date>=? ORDER BY s.air_date DESC, s.order_id DESC",
-                (date.today() - timedelta(days=30)).isoformat(),
+                (date.today() - timedelta(days=365)).isoformat(),
             )
         ]
 

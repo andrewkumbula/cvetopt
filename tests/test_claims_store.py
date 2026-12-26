@@ -113,6 +113,12 @@ class StoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ClaimError, "Срок"):
                 call()
 
+    def test_old_shipments_stay_for_archive(self):
+        self.s.sync_deals([shipment(days=200)])
+        self.assertTrue(self.s.shipments()[0]["expired"])
+        self.s.sync_deals([shipment(days=400)])
+        self.assertEqual(self.s.shipments(), [])
+
     def test_photo_types(self):
         with self.assertRaises(ClaimError):
             self.s.add_photo(1, b"\x00\x00\x00\x18ftypheic")
